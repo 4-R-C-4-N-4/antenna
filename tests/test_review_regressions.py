@@ -300,7 +300,7 @@ def test_vault_paths_only_in_permitted_modules():
 
     allowed = {"store", "protocol", "engine", "verify", "recovery", "analysis", "channel", "cli"}
     for p in sorted((Path(SRC) / "antenna").glob("*.py")):
-        tree = ast.parse(p.read_text())
+        tree = ast.parse(p.read_text(encoding="utf-8"))
         uses = {
             n.attr
             for n in ast.walk(tree)

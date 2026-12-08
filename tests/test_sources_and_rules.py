@@ -29,7 +29,7 @@ def test_simulated_sender_extremes():
 
 def _modules():
     for p in sorted(SRC.glob("*.py")):
-        yield p.stem, ast.parse(p.read_text(), filename=str(p))
+        yield p.stem, ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
 
 
 def _imports(tree) -> set[str]:
@@ -56,7 +56,7 @@ def test_network_only_in_web_and_doctor():
         if net:
             assert name in ("web", "cli"), (name, net)
     # web.py listens on loopback only
-    src = (SRC / "web.py").read_text()
+    src = (SRC / "web.py").read_text(encoding="utf-8")
     assert '("127.0.0.1", port)' in src and "0.0.0.0" not in src
 
 
