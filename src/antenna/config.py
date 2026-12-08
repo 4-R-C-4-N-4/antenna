@@ -83,10 +83,14 @@ def load_config(path: Path | None) -> Config:
     cfg = Config()
     if path is None or not path.exists():
         return cfg.validate()
+    if not path.is_file():
+        raise ConfigError(f"{path}: not a file")
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{path}: cannot read config ({type(exc).__name__}: {exc})") from exc
     for section, values in data.items():
         if section in _LATER_SECTIONS:
             continue

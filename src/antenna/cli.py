@@ -69,7 +69,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "doctor":
         return cmd_doctor(dd, args.entropy_check)
     try:
-        dd.root.mkdir(parents=True, exist_ok=True)
+        from antenna.store import mkdirs_durable
+
+        mkdirs_durable(dd.root)
         with dd.lock():
             return _dispatch(args, cfg, dd, clock)
     except LockBusy as exc:
@@ -216,7 +218,12 @@ def cmd_session_run(sid: str, dd: DataDir, clock) -> int:
         return EXIT_OK
     from antenna.ui_hold import HoldWindow
 
-    win = HoldWindow(controller, clock)
+    try:
+        win = HoldWindow(controller, clock)
+    except EngineError as exc:
+        ui_term.err(f"could not start the sitting: {exc}")
+        ui_term.err(f"run `antenna recover {sid}` before the next sitting")
+        return EXIT_VERIFY
     win.run()
     if controller.failed is not None:
         ui_term.err(f"the sitting stopped on a write failure: {controller.failed!r}")

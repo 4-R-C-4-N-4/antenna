@@ -102,6 +102,9 @@ def repair_checkpoints(dd: DataDir) -> RecoveryReport:
     rep = RecoveryReport()
     st = read_log(dd.checkpoints_path)
     if st.torn is None:
+        errs = checkpoint_log_errors(dd)
+        if errs:
+            raise RecoveryRefused(f"{errs[0]}; the checkpoint log is damaged, not torn: inspect it by hand")
         return rep
     if st.parse_errors or not _chain_ok(st.good_records):
         raise RecoveryRefused("checkpoints.jsonl is damaged before its tail; inspect it by hand")

@@ -67,7 +67,11 @@ class HoldWindow:
         self.root.bind("<KeyRelease-space>", lambda e: self._safe(self.c.space_release, _etime(e)))
         self.root.bind("<FocusOut>", self._on_focus_out)
 
-        self.c.start_sitting()
+        try:
+            self.c.start_sitting()
+        except EngineError:
+            self.root.destroy()
+            raise
         self._between(
             "Ready",
             f"slot {self.c.next_slot + 1} of {self.c.total} is next. Click Next to begin.",

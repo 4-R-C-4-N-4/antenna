@@ -488,3 +488,85 @@ def test_new_data_root_is_created_durably(tmp_path, clock, monkeypatch):
     dd = DataDir(tmp_path / "a" / "b" / "data")
     make_session(dd, clock, DeterministicSource(1), session_id="DUR")
     assert tmp_path in synced and tmp_path / "a" in synced and tmp_path / "a" / "b" in synced
+
+
+# --- code review 4 --------------------------------------------------------------
+
+
+def test_cli_plan_new_creates_nested_data_root_durably(tmp_path):
+    root = tmp_path / "x" / "y" / "data"
+    out = subprocess.run(
+        [sys.executable, "-c", (
+            "import sys; sys.path.insert(0, %r)\n"
+            "from antenna import store\n"
+            "seen = []\n"
+            "real = store._fsync_dir_strict\n"
+            "store._fsync_dir_strict = lambda p: (seen.append(str(p)), real(p))\n"
+            "from antenna.cli import main\n"
+            "rc = main(['--data-dir', %r, '--config', '/nonexistent.toml', 'plan', 'new', '--hi', '1', '--lo', '0', '--baseline', '0'])\n"
+            "print(rc); print('\\n'.join(seen))"
+        ) % (SRC, str(root))],
+        capture_output=True, text=True,
+    )
+    lines = out.stdout.split("\n")
+    assert "0" in lines and out.returncode == 0, out.stderr
+    for d in (tmp_path, tmp_path / "x", tmp_path / "x" / "y"):
+        assert str(d) in lines
+
+
+def test_recover_checkpoints_fails_on_corrupt_untorn_log(dd, clock):
+    make_session(dd, clock, DeterministicSource(1), session_id="CK")
+    data = bytearray(dd.checkpoints_path.read_bytes())
+    i = data.index(b'"target_session":"CK"') + len('"target_session":"')
+    data[i] = ord("D")
+    dd.checkpoints_path.write_bytes(bytes(data))
+    out = cli(dd, "recover", "--checkpoints")
+    assert out.returncode == 3 and "inspect it by hand" in out.stderr
+
+
+def test_bad_config_exits_2(dd, tmp_path):
+    bad = tmp_path / "bad.toml"
+    bad.write_bytes(b"\xff\xfe[hold]")
+    out = subprocess.run(
+        [sys.executable, "-m", "antenna", "--data-dir", str(dd.root), "--config", str(bad), "verify-log"],
+        capture_output=True, text=True, env={"PYTHONPATH": SRC, "PATH": ""},
+    )
+    assert out.returncode == 2 and "Traceback" not in out.stderr
+    out = subprocess.run(
+        [sys.executable, "-m", "antenna", "--data-dir", str(dd.root), "--config", str(tmp_path), "verify-log"],
+        capture_output=True, text=True, env={"PYTHONPATH": SRC, "PATH": ""},
+    )
+    assert out.returncode == 2 and "Traceback" not in out.stderr
+
+
+def test_decodable_but_unencodable_nesting_exits_3(dd, clock):
+    import json
+
+    from antenna.canonical import canonical
+
+    depth = None
+    for d in range(200, 20_000, 100):
+        doc = '{"a":' * d + "1" + "}" * d
+        try:
+            obj = json.loads(doc)
+        except RecursionError:
+            break
+        try:
+            canonical(obj)
+        except RecursionError:
+            depth = d
+            break
+    if depth is None:
+        pytest.skip("this runtime encodes whatever it decodes")
+    sid = make_session(dd, clock, DeterministicSource(1), session_id="NEST")
+    with open(dd.public_path(sid), "ab") as fh:
+        fh.write(('{"a":' * depth + "1" + "}" * depth).encode() + b"\n")
+    out = cli(dd, "verify-log", sid)
+    assert out.returncode == 3 and "Traceback" not in out.stderr
+
+
+def test_huge_posteriors_have_stable_intervals():
+    from antenna.stats import beta_interval
+
+    lo, hi = beta_interval(10**10, 10**10)
+    assert lo < 0.5 < hi and hi - lo < 1e-4

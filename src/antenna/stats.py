@@ -65,14 +65,23 @@ def beta_cdf(x: float, a: float, b: float) -> float:
     return 1.0 - front * _betacf(b, a, 1.0 - x) / b
 
 
+NORMAL_APPROX_ABOVE = 10_000_000  # a + b beyond this: normal approximation (error < 1e-7)
+
+
 def beta_ppf(p: float, a: float, b: float, tol: float = 1e-10) -> float:
-    """Quantile of Beta(a, b) by bisection."""
+    """Quantile of Beta(a, b) by bisection (normal approximation for huge a + b)."""
     if not 0.0 <= p <= 1.0:
         raise ValueError("p must be in [0, 1]")
     if p == 0.0:
         return 0.0
     if p == 1.0:
         return 1.0
+    if a + b > NORMAL_APPROX_ABOVE:
+        from statistics import NormalDist
+
+        mean = a / (a + b)
+        sd = math.sqrt(a * b / ((a + b) ** 2 * (a + b + 1)))
+        return min(1.0, max(0.0, NormalDist(mean, sd).inv_cdf(p)))
     lo, hi = 0.0, 1.0
     while hi - lo > tol:
         mid = (lo + hi) / 2.0

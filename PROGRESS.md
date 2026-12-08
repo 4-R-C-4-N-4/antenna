@@ -11,7 +11,7 @@ reported defect has a fix and a regression test in
 
 Phase 0 acceptance (spec section 18):
 
-- [x] Section 21 tests green (Linux, Python 3.12.13, Tk 9.0, under Xvfb): 134
+- [x] Section 21 tests green (Linux, Python 3.12.13, Tk 9.0, under Xvfb): 139
 - [ ] 100 completed holds logged across real sessions
 - [ ] Chains and checkpoints verify on that real data
 - [ ] Aborts recorded and excluded in real use
@@ -39,7 +39,7 @@ layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 
 ## Verified so far
 
-- 134 tests pass under `xvfb-run`; without a display the 4 Tk/X11 tests
+- 139 tests pass under `xvfb-run`; without a display the 4 Tk/X11 tests
   skip.
 - Crash injection: an interruption after every durable write of a full
   session, both clean (after fsync) and torn (half a line written), is
@@ -52,6 +52,23 @@ layout (the spec now lists them); they keep `engine.py` and `store.py` small.
   SIGKILL mid-sitting; `verify-log` reported "needs recovery", `recover`
   closed the sitting, `verify-log` then passed; a concurrent process got
   exit 2 for the lock.
+
+## Review trail
+
+| Review | Verdict | Outcome |
+| --- | --- | --- |
+| Spec reviews 1-6 | BLOCKED x5, then GREEN with minor fixes | spec v9 |
+| Code review 1 | NOT READY (21 defects) | all fixed, regression-tested (969a9ba) |
+| Code review 2 | NOT READY (11 new, mostly crafted-log edge cases) | fixed (7242319) |
+| Code review 3 | NOT READY (4 new double-fault items) | fixed (dc7d869) |
+| Code review 4 | NOT READY (3 medium: corrupt-checkpoint recover exit, sitting-start write failure, config read errors; data-root fsync at CLI entry) | fixed; not yet re-reviewed |
+
+Known limitation (documented, not fixed): if a torn-tail repair is itself
+interrupted while writing its audit record *and* the half-written audit
+fragment is byte-identical to the original torn tail (e.g. both are `{`),
+the retry cannot tell the two apart and records one audit for two tears.
+This needs two independent faults; the session still verifies and is
+labelled exploratory because a `recovered` record is present.
 
 ## Manual real-Tk checklist (per platform)
 
