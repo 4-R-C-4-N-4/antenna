@@ -78,8 +78,8 @@ def parse_line(line: bytes) -> dict:
         raise CanonicalError("record is not an object")
     try:
         enc = canonical(obj)
-    except (UnicodeEncodeError, ValueError) as exc:
-        raise CanonicalError(f"cannot re-encode record: {exc}") from exc
+    except (UnicodeEncodeError, ValueError, RecursionError) as exc:
+        raise CanonicalError(f"cannot re-encode record: {type(exc).__name__}") from exc
     if enc != line:
         raise CanonicalError("line is not canonical")
     return obj

@@ -78,6 +78,10 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         ui_term.err(f"config: {exc}")
         return EXIT_USAGE
+    except OSError as exc:
+        where = f" ({exc.filename})" if getattr(exc, "filename", None) else ""
+        ui_term.err(f"I/O error{where}: {exc.strerror or exc}; nothing further was written")
+        return EXIT_VERIFY
 
 
 def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:

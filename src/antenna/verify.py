@@ -214,16 +214,21 @@ def checkpoint_log_errors(dd: DataDir) -> list[str]:
 
 
 def _timing_ok(rec: dict, rate: int, max_lateness_ms: int) -> list[str]:
-    """Completed holds must match the absolute schedule within the plan's lateness limit."""
+    """Completed holds must match the absolute schedule within the plan's lateness limit.
+
+    With offset = (t - t0) // 1000 and deadline_us = deadline_ns // 1000, an on-time
+    read satisfies 0 <= offset - deadline_us <= limit_us exactly, and the recorded
+    max_lateness_us (lateness_ns // 1000) is within one microsecond below the worst gap.
+    """
     limit_us = max_lateness_ms * 1000
     worst = 0
     for i, off in enumerate(rec["offsets_us"]):
-        deadline_us = ((i * 1_000_000_000) // rate) // 1000
-        late = off - deadline_us
-        if late < -1 or late > limit_us + 1:  # 1 us for integer flooring
+        late = off - ((i * 1_000_000_000) // rate) // 1000
+        if late < 0 or late > limit_us:
             return [f"bit {i} offset {off} us is outside its deadline window"]
         worst = max(worst, late)
-    if rec["max_lateness_us"] > limit_us + 1 or rec["max_lateness_us"] < worst - 1:
+    m = rec["max_lateness_us"]
+    if m > limit_us or not (worst - 1 <= m <= worst):
         return ["max_lateness_us inconsistent with offsets or above the plan limit"]
     return []
 
@@ -485,13 +490,19 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
     if ck is None or ck["public"]["seq"] < pub_anchor or ck["vault"]["seq"] < vault_anchor:
         chk.needs.append("checkpoint missing after the latest plan/sitting_end/peek/session_end/recovered")
     for recs, stream in ((P, "public"), (V, "vault")):
+        pending = []
         for k, q in dd.quarantine_files(session, stream):
             digest = sha256_hex(q.read_bytes())
             if k < len(recs):
                 r = recs[k]
                 if r["type"] != "recovered" or r["torn_sha256"] != digest:
                     chk.errors.append(f"quarantine file {q.name}: {stream} seq {k} is not its recovered record")
-            elif k == len(recs):
-                chk.needs.append(f"quarantine file {q.name} has no recovered record (repair interrupted)")
             else:
-                chk.errors.append(f"quarantine file {q.name}: {stream} log is shorter than its repair point")
+                pending.append(k)
+        if pending:
+            if sorted(pending) == list(range(len(recs), len(recs) + len(pending))):
+                chk.needs.append(f"{stream}: {len(pending)} quarantine file(s) without recovered records (repair interrupted)")
+            else:
+                chk.errors.append(f"{stream}: quarantine files {sorted(pending)} do not continue the log")
+    for q in dd.unrecognized_quarantine(session):
+        chk.errors.append(f"unrecognized quarantine artifact {q.name}; inspect by hand")

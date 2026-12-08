@@ -4,11 +4,14 @@
 
 Phase 0 (measurement) is implemented against spec draft v9, section 21.
 The spec passed six codex design reviews; the last verdict was "GREEN with
-minor fixes", and those fixes are in v9 (`docs/reviews/`).
+minor fixes", and those fixes are in v9. The implementation then went
+through codex code reviews (`docs/reviews/codex-code-review-*.md`); every
+reported defect has a fix and a regression test in
+`tests/test_review_regressions.py`.
 
 Phase 0 acceptance (spec section 18):
 
-- [x] Section 21 tests green (Linux, Python 3.12.13, Tk 9.0, under Xvfb)
+- [x] Section 21 tests green (Linux, Python 3.12.13, Tk 9.0, under Xvfb): 134
 - [ ] 100 completed holds logged across real sessions
 - [ ] Chains and checkpoints verify on that real data
 - [ ] Aborts recorded and excluded in real use
@@ -31,13 +34,13 @@ Phase 0 acceptance (spec section 18):
 | `ui_hold.py` | the tkinter hold window |
 | `cli.py` | commands of section 21.1 |
 
-`clock.py`, `verify.py` and `recovery.py` are additions to the section 4
-layout; they keep `engine.py` and `store.py` small.
+`clock.py`, `verify.py` and `recovery.py` were added to the section 4
+layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 
 ## Verified so far
 
-- 94 tests pass under `xvfb-run`; without a display 92 pass and the 2 Tk
-  tests skip.
+- 134 tests pass under `xvfb-run`; without a display the 4 Tk/X11 tests
+  skip.
 - Crash injection: an interruption after every durable write of a full
   session, both clean (after fsync) and torn (half a line written), is
   either recovered to a clean, completable session or refused with the

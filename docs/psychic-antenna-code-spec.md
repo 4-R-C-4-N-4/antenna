@@ -668,7 +668,7 @@ Config bounds (validated, exit 2 otherwise; all of these are integers):
 `hold_bits` 1-10,000; `bits_per_second` 1-500; `target_hi`, `target_lo`, `baseline` 0-10,000
 with `target_hi + target_lo + baseline ≥ 1`; `max_lateness_ms` 1 to
 `floor(1000 / bits_per_second) − 1`; `release_settle_ms` 1-200; prior
-parameters positive integers.
+parameters integers 1-1,000,000.
 
 ### 21.2 Sessions, sittings and slots
 
@@ -829,13 +829,19 @@ A vault file without a public log (crash inside `plan new`) is an orphan:
     append it; (2) otherwise the retained prefix (up to the last newline)
     must still contain every record covered by that session's latest
     checkpoint, else exit 3 with nothing changed; (3) if both files pass,
-    for each genuinely torn tail: write and fsync
-    `data/quarantine/<file>.<utc>.torn`, truncate to the retained prefix,
-    then append a `recovered` record `{torn_bytes, torn_sha256}` to that
-    same file, so the repair is audited in the chain it touched. If
-    recovery is interrupted after truncating, the quarantine file without
-    a matching `recovered` record makes the session need recovery, and
-    additive recovery appends the missing `recovered` record from it. Additive
+    before writing anything, the whole repair is rehearsed on a scratch
+    copy and the result must pass verification; then, for each genuinely
+    torn tail: publish it durably and exclusively as
+    `data/quarantine/<session>.<stream>.seq<k>.<sha256[:16]>.torn`, where
+    `k` is the seq its audit record will take, truncate to the retained
+    prefix, then append a `recovered` record `{torn_bytes, torn_sha256}`
+    at seq `k` of that same file, so the repair is audited in the chain it
+    touched. Quarantine files beyond a log's end are pending audits: they
+    must continue the log contiguously, make the session need recovery,
+    and additive recovery appends their `recovered` records in order (this
+    also covers a repair interrupted while writing its own audit record).
+    Any other file named for the session in `quarantine/` fails
+    verification. Additive
     recovery runs afterwards.
 - The threat model is accidental damage and honest self-auditing; an
   unkeyed chain can be rewritten wholesale by someone with file access.

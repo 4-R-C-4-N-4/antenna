@@ -410,3 +410,81 @@ def test_recovery_refuses_foreign_session_suffix_before_writing(dd, clock):
     with pytest.raises(RecoveryRefused, match="another session"):
         repair_torn(dd, sid, clock)
     assert pub.read_bytes() == before
+
+
+# --- code review 3 --------------------------------------------------------------
+
+
+def test_torn_audit_record_during_repair_is_recoverable(dd, clock):
+    src = DeterministicSource(1)
+    sid = make_session(dd, clock, src, session_id="TA", hold_bits=2)
+    with open(dd.public_path(sid), "ab") as fh:
+        fh.write(b"original-torn")
+    st = read_log(dd.public_path(sid))
+    k = len(st.records)
+    # interrupted repair: quarantine published, truncated, audit record half-written
+    dd.write_atomic(dd.quarantine_path(sid, "public", k, sha256_hex(st.torn)), st.torn, exclusive=True)
+    dd.truncate(dd.public_path(sid), st.retained_length)
+    with open(dd.public_path(sid), "ab") as fh:
+        fh.write(b'{"at":"2026-12-09T15:00:00.000Z","session":"TA","to')
+    repair_torn(dd, sid, clock)
+    additive_recover(dd, sid, clock)
+    chk = verify_session(dd, sid)
+    assert chk.clean, (chk.errors, chk.needs)
+    rec = [r for r in read_log(dd.public_path(sid)).good_records if r["type"] == "recovered"]
+    assert [r["torn_sha256"] for r in rec][0] == sha256_hex(b"original-torn") and len(rec) == 2
+
+
+def test_cross_stream_damage_refused_before_any_write(dd, clock):
+    src = DeterministicSource(1)
+    sid = make_session(dd, clock, src, session_id="XS", hi=1, lo=1, baseline=0, hold_bits=2)
+    c = controller(dd, sid, src, clock)
+    c.start_sitting()
+    complete_hold(c, clock)  # durable hold + score, not yet checkpointed
+    pub = dd.public_path(sid)
+    data = pub.read_bytes()
+    last = data[:-1].rfind(b"\n")
+    pub.write_bytes(data[: last + 1] + data[last + 1 : -20])  # tear the hold line; its score survives
+    before = pub.read_bytes()
+    with pytest.raises(RecoveryRefused, match="invalid"):
+        repair_torn(dd, sid, clock)
+    assert pub.read_bytes() == before and not dd.quarantine_dir.exists()
+
+
+def test_unrecognized_quarantine_artifact_fails(dd, clock):
+    src = DeterministicSource(1)
+    sid = make_session(dd, clock, src, session_id="UQ")
+    dd.write_atomic(dd.quarantine_dir / f"{sid}.jsonl.20261209T150000000Z.torn", b"old-format")
+    assert any("unrecognized quarantine" in e for e in verify_session(dd, sid).errors)
+
+
+def test_reencode_recursion_is_a_clean_error(dd, clock):
+    from antenna.canonical import CanonicalError, parse_line
+
+    deep = b'{"a":' * 900 + b"1" + b"}" * 900
+    try:
+        parse_line(deep)
+    except CanonicalError:
+        pass  # either decode or re-encode failure is acceptable, but never another exception
+
+
+def test_cli_io_error_exits_3(dd, clock):
+    src = DeterministicSource(1)
+    sid = make_session(dd, clock, src, session_id="IO")
+    p = dd.public_path(sid)
+    p.unlink()
+    p.mkdir()  # a directory where the log should be
+    out = cli(dd, "verify-log")
+    assert out.returncode == 3 and "Traceback" not in out.stderr
+
+
+def test_new_data_root_is_created_durably(tmp_path, clock, monkeypatch):
+    from antenna import store as store_mod
+    from antenna.store import DataDir
+
+    synced = []
+    real = store_mod._fsync_dir_strict
+    monkeypatch.setattr(store_mod, "_fsync_dir_strict", lambda p: (synced.append(p), real(p)))
+    dd = DataDir(tmp_path / "a" / "b" / "data")
+    make_session(dd, clock, DeterministicSource(1), session_id="DUR")
+    assert tmp_path in synced and tmp_path / "a" in synced and tmp_path / "a" / "b" in synced

@@ -143,6 +143,20 @@ def chain_errors(state: LogState, session: str | None = None) -> list[str]:
     return errors
 
 
+def mkdirs_durable(path: Path) -> None:
+    """Create a directory and any missing parents, fsyncing each new entry's parent."""
+    missing = []
+    p = path
+    while not p.exists():
+        missing.append(p)
+        if p.parent == p:
+            break
+        p = p.parent
+    for d in reversed(missing):
+        d.mkdir(exist_ok=True)
+        _fsync_dir_strict(d.parent)
+
+
 def _fsync_dir_strict(path: Path) -> None:
     if sys.platform == "win32":
         return
@@ -209,7 +223,7 @@ class ChainLog:
         rec["hash"] = record_hash(rec)
         line = canonical(rec) + b"\n"  # raises on floats
         created = not self.path.exists()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        mkdirs_durable(self.path.parent)
         with open(self.path, "ab") as fh:
             fh.write(line)
             fh.flush()
@@ -258,7 +272,7 @@ class DataDir:
 
     def ensure(self) -> None:
         for d in (self.root, self.sessions, self.vault_dir):
-            d.mkdir(parents=True, exist_ok=True)
+            mkdirs_durable(d)
 
     def lock(self) -> DataLock:
         return DataLock(self.lock_path)
@@ -277,7 +291,7 @@ class DataDir:
     # --- writers used by recovery, calibration and doctor only ------------
 
     def probe_writable(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
+        mkdirs_durable(self.root)
         probe = self.root / ".doctor-probe"
         probe.write_bytes(b"ok")
         probe.unlink()
@@ -310,10 +324,7 @@ class DataDir:
         created) is fsynced so the entry survives power loss. With
         ``exclusive`` an existing file is never replaced.
         """
-        created_dir = not path.parent.exists()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if created_dir:
-            _fsync_dir_strict(path.parent.parent)
+        mkdirs_durable(path.parent)
         tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
         with open(tmp, "wb") as fh:
             fh.write(data)
@@ -326,7 +337,17 @@ class DataDir:
                 os.unlink(tmp)
         else:
             os.replace(tmp, path)
-        _fsync_dir_strict(path.parent)
+        self.sync_dir_chain(path)
+
+    def sync_dir_chain(self, path: Path) -> None:
+        """fsync the directories from `path`'s parent up to the data root's parent."""
+        d = path.parent
+        stop = self.root.parent
+        while True:
+            _fsync_dir_strict(d)
+            if d == stop or d.parent == d:
+                break
+            d = d.parent
 
     def stream_path(self, session: str, stream: str) -> Path:
         return self.public_path(session) if stream == "public" else self.vault_path(session)
@@ -334,6 +355,12 @@ class DataDir:
     def quarantine_path(self, session: str, stream: str, seq: int, digest: str) -> Path:
         """Keyed by stream, the seq the repair's `recovered` record takes, and the bytes."""
         return self.quarantine_dir / f"{session}.{stream}.seq{seq}.{digest[:16]}.torn"
+
+    def unrecognized_quarantine(self, session: str) -> list[Path]:
+        if not self.quarantine_dir.exists():
+            return []
+        pat = re.compile(rf"^{re.escape(session)}\.(public|vault)\.seq\d+\.[0-9a-f]{{16}}\.torn$")
+        return [q for q in sorted(self.quarantine_dir.glob(f"{session}.*")) if not pat.match(q.name)]
 
     def quarantine_files(self, session: str, stream: str) -> list[tuple[int, Path]]:
         if not self.quarantine_dir.exists():

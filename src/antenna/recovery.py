@@ -125,17 +125,12 @@ def repair_checkpoints(dd: DataDir) -> RecoveryReport:
     return rep
 
 
-def repair_torn(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
-    """Validate both session files and their checkpoint first; then write, or write nothing."""
-    rep = RecoveryReport()
-    ck_state = read_log(dd.checkpoints_path)
-    if ck_state.torn is not None:
-        raise RecoveryRefused("checkpoints.jsonl is torn; run `antenna recover --checkpoints` first")
-    if ck_state.exists and (chain_errors(ck_state, "*") or checkpoint_log_errors(dd)):
-        raise RecoveryRefused("checkpoints.jsonl is damaged")
-    ck = latest_checkpoint(ck_state, session) if ck_state.exists else None
-    plans = [_plan_stream(dd, session, s, ck) for s in ("public", "vault")]  # may raise; nothing written yet
+def _pending_quarantine(dd: DataDir, session: str, stream: str, kept: int) -> list[tuple[int, object]]:
+    """Quarantine files at or beyond the retained length: audits not yet appended."""
+    return sorted((k, q) for k, q in dd.quarantine_files(session, stream) if k >= kept)
 
+
+def _apply(dd: DataDir, session: str, plans: list["_Plan"], clock: Clock, rep: RecoveryReport) -> bool:
     truncated = False
     for p in plans:
         path = dd.stream_path(session, p.stream)
@@ -145,19 +140,64 @@ def repair_torn(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
         elif p.action == "truncate":
             torn = p.state.torn
             digest = sha256_hex(torn)
-            k = len(p.prospective)  # the seq the recovered record will take
-            q = dd.quarantine_path(session, p.stream, k, digest)
-            if q.exists():
-                if q.read_bytes() != torn:
-                    raise RecoveryRefused(f"{q.name} exists with different contents; inspect by hand")
-                # an earlier, interrupted repair already published it
+            kept = len(p.prospective)
+            pending = _pending_quarantine(dd, session, p.stream, kept)
+            same = [q for _, q in pending if q.read_bytes() == torn]
+            if same:
+                q = same[0]  # this exact tail was already published by an interrupted repair
+                k_new = None
             else:
-                dd.write_atomic(q, torn, exclusive=True)  # durable before we truncate
+                # earlier pending audits keep their seqs; this tail's audit comes after them
+                k_new = kept + len(pending)
+                q = dd.quarantine_path(session, p.stream, k_new, digest)
+                dd.write_atomic(q, torn, exclusive=True)
+            dd.sync_dir_chain(q)  # durable before we truncate, also on retry
             dd.truncate(path, p.state.retained_length)
-            ChainLog(path, session, clock).append("recovered", torn_bytes=len(torn), torn_sha256=digest)
+            log = ChainLog(path, session, clock)
+            for k, pq in _pending_quarantine(dd, session, p.stream, kept):
+                if k != log.next_seq:
+                    raise RecoveryRefused(f"{pq.name}: pending audits do not continue the log")
+                data = pq.read_bytes()
+                log.append("recovered", torn_bytes=len(data), torn_sha256=sha256_hex(data))
             rep.actions.append(f"{path.name} ({p.stream}): quarantined {len(torn)} torn bytes to {q.name}")
             truncated = True
-    if truncated:
+    return truncated
+
+
+def repair_torn(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
+    """Validate both session files and their checkpoint first, then rehearse the repair on
+    a scratch copy and verify it; only then write, or write nothing."""
+    rep = RecoveryReport()
+    ck_state = read_log(dd.checkpoints_path)
+    if ck_state.torn is not None:
+        raise RecoveryRefused("checkpoints.jsonl is torn; run `antenna recover --checkpoints` first")
+    if ck_state.exists and (chain_errors(ck_state, "*") or checkpoint_log_errors(dd)):
+        raise RecoveryRefused("checkpoints.jsonl is damaged")
+    ck = latest_checkpoint(ck_state, session) if ck_state.exists else None
+    plans = [_plan_stream(dd, session, s, ck) for s in ("public", "vault")]  # may raise; nothing written yet
+    if all(p.action == "none" for p in plans):
+        return rep
+
+    # rehearsal: apply to a scratch copy and require a semantically valid result
+    import shutil
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="antenna-rehearsal-") as tmp:
+        scratch = DataDir(tmp)
+        scratch.ensure()
+        for stream in ("public", "vault"):
+            shutil.copyfile(dd.stream_path(session, stream), scratch.stream_path(session, stream))
+        if dd.checkpoints_path.exists():
+            shutil.copyfile(dd.checkpoints_path, scratch.checkpoints_path)
+        if dd.quarantine_dir.exists():
+            shutil.copytree(dd.quarantine_dir, scratch.quarantine_dir)
+        scratch_plans = [_plan_stream(scratch, session, s, ck) for s in ("public", "vault")]
+        _apply(scratch, session, scratch_plans, clock, RecoveryReport())
+        chk = verify_session(scratch, session)
+        if chk.errors:
+            raise RecoveryRefused(f"repair would leave the session invalid ({chk.errors[0]}); nothing changed")
+
+    if _apply(dd, session, plans, clock, rep):
         append_checkpoint(dd, session, clock)
         rep.actions.append("appended checkpoint")
     return rep
@@ -175,13 +215,14 @@ def additive_recover(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
     vault = ChainLog(dd.vault_path(session), session, clock)
     logs = {"public": pub, "vault": vault}
 
-    # 1. audit records for an interrupted truncation (quarantine at the log's end)
+    # 1. audit records for interrupted truncations (quarantine files continuing the log)
     for stream, log in logs.items():
-        for k, q in dd.quarantine_files(session, stream):
-            if k == log.next_seq:
-                data = q.read_bytes()
-                log.append("recovered", torn_bytes=len(data), torn_sha256=sha256_hex(data))
-                rep.actions.append(f"{stream}: appended missing recovered record for {q.name}")
+        for k, q in _pending_quarantine(dd, session, stream, log.next_seq):
+            if k != log.next_seq:
+                raise RecoveryRefused(f"{q.name}: pending audits do not continue the log")
+            data = q.read_bytes()
+            log.append("recovered", torn_bytes=len(data), torn_sha256=sha256_hex(data))
+            rep.actions.append(f"{stream}: appended missing recovered record for {q.name}")
 
     P = pub.records
     st = P[0]["settings"]
