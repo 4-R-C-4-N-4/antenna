@@ -86,8 +86,14 @@ def test_real_space_autorepeat_and_release(dd, x11_root):
     pump(root, seconds=0.3)
 
     seen = {"release": 0, "press": 0}
-    root.bind("<KeyRelease-space>", lambda e: seen.__setitem__("release", seen["release"] + 1), add="+")
-    root.bind("<KeyPress-space>", lambda e: seen.__setitem__("press", seen["press"] + 1), add="+")
+    events: list[tuple[str, int]] = []
+
+    def note(kind, e):
+        seen[kind] += 1
+        events.append((kind, e.time))
+
+    root.bind("<KeyRelease-space>", lambda e: note("release", e), add="+")
+    root.bind("<KeyPress-space>", lambda e: note("press", e), add="+")
 
     win.on_next()
     pump(root, seconds=0.1)
@@ -96,7 +102,12 @@ def test_real_space_autorepeat_and_release(dd, x11_root):
     key(False)
     pump(root, seconds=0.1)
     assert done
-    assert seen["release"] >= 1 and seen["press"] >= 2, f"no X11 auto-repeat observed: {seen}"
+    # while the key was still down: at least one release immediately followed by a press
+    # carrying the same X event time (the auto-repeat signature the filter relies on)
+    pairs = [
+        (a, b) for a, b in zip(events, events[1:]) if a[0] == "release" and b[0] == "press" and a[1] == b[1]
+    ]
+    assert pairs, f"no equal-time X11 auto-repeat pair observed: {events[:6]}"
     recs = read_log(dd.public_path(sid)).good_records
     holds = [r for r in recs if r["type"] == "hold"]
     aborted = [r for r in recs if r["type"] == "aborted"]

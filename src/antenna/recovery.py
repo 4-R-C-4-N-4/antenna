@@ -5,11 +5,20 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from antenna.canonical import ZERO_HASH, CanonicalError, parse_line, record_hash, sha256_hex
-from antenna.clock import Clock, utc_iso
+from antenna.clock import Clock
 from antenna.engine import session_end_fields
 from antenna.protocol import append_checkpoint
 from antenna.store import ChainLog, DataDir, LogState, chain_errors, read_log
-from antenna.verify import CHECKPOINT_SCHEMAS, SchemaError, check_schema, latest_checkpoint, verify_session
+from antenna.verify import (
+    CHECKPOINT_SCHEMAS,
+    PUBLIC_SCHEMAS,
+    VAULT_SCHEMAS,
+    SchemaError,
+    check_schema,
+    checkpoint_log_errors,
+    latest_checkpoint,
+    verify_session,
+)
 
 
 class RecoveryRefused(RuntimeError):
@@ -66,6 +75,14 @@ def _plan_stream(dd: DataDir, session: str, stream: str, ck: dict | None) -> _Pl
             action = "truncate"
     if not _chain_ok(recs):
         raise RecoveryRefused(f"{path.name} ({stream}): hash chain broken; nothing changed")
+    schemas = PUBLIC_SCHEMAS if stream == "public" else VAULT_SCHEMAS
+    for r in recs:
+        if r.get("session") != session:
+            raise RecoveryRefused(f"{path.name} ({stream}): seq {r.get('seq')} belongs to another session")
+        try:
+            check_schema(r, schemas, f"{stream} seq {r.get('seq')}", redact=(stream == "vault"))
+        except SchemaError as exc:
+            raise RecoveryRefused(f"{exc}; nothing changed") from exc
     if stream == "public" and not recs:
         raise RecoveryRefused(
             f"{path.name}: the plan was never completely written; this session is an orphan "
@@ -88,6 +105,11 @@ def repair_checkpoints(dd: DataDir) -> RecoveryReport:
         return rep
     if st.parse_errors or not _chain_ok(st.good_records):
         raise RecoveryRefused("checkpoints.jsonl is damaged before its tail; inspect it by hand")
+    for r in st.good_records:
+        try:
+            check_schema(r, CHECKPOINT_SCHEMAS, f"checkpoints seq {r.get('seq')}")
+        except SchemaError as exc:
+            raise RecoveryRefused(f"{exc}; inspect it by hand") from exc
     rec = _torn_record(st)
     if rec is None or not _chain_ok(st.good_records + [rec]):
         raise RecoveryRefused(
@@ -109,7 +131,7 @@ def repair_torn(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
     ck_state = read_log(dd.checkpoints_path)
     if ck_state.torn is not None:
         raise RecoveryRefused("checkpoints.jsonl is torn; run `antenna recover --checkpoints` first")
-    if ck_state.exists and chain_errors(ck_state, "*"):
+    if ck_state.exists and (chain_errors(ck_state, "*") or checkpoint_log_errors(dd)):
         raise RecoveryRefused("checkpoints.jsonl is damaged")
     ck = latest_checkpoint(ck_state, session) if ck_state.exists else None
     plans = [_plan_stream(dd, session, s, ck) for s in ("public", "vault")]  # may raise; nothing written yet
@@ -123,13 +145,14 @@ def repair_torn(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
         elif p.action == "truncate":
             torn = p.state.torn
             digest = sha256_hex(torn)
-            existing = [q for q in dd.quarantine_files(session, p.stream) if sha256_hex(q.read_bytes()) == digest]
-            if existing:
-                q = existing[0]  # an earlier, interrupted repair already published it
+            k = len(p.prospective)  # the seq the recovered record will take
+            q = dd.quarantine_path(session, p.stream, k, digest)
+            if q.exists():
+                if q.read_bytes() != torn:
+                    raise RecoveryRefused(f"{q.name} exists with different contents; inspect by hand")
+                # an earlier, interrupted repair already published it
             else:
-                stamp = utc_iso(clock.utc_now()).replace(":", "").replace(".", "")
-                q = dd.quarantine_path(session, p.stream, stamp)
-                dd.write_atomic(q, torn)
+                dd.write_atomic(q, torn, exclusive=True)  # durable before we truncate
             dd.truncate(path, p.state.retained_length)
             ChainLog(path, session, clock).append("recovered", torn_bytes=len(torn), torn_sha256=digest)
             rep.actions.append(f"{path.name} ({p.stream}): quarantined {len(torn)} torn bytes to {q.name}")
@@ -152,14 +175,12 @@ def additive_recover(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
     vault = ChainLog(dd.vault_path(session), session, clock)
     logs = {"public": pub, "vault": vault}
 
-    # 1. audit records for quarantined tails whose recovered record is missing
+    # 1. audit records for an interrupted truncation (quarantine at the log's end)
     for stream, log in logs.items():
-        audited = {r.get("torn_sha256") for r in log.records if r["type"] == "recovered"}
-        for q in dd.quarantine_files(session, stream):
-            data = q.read_bytes()
-            if sha256_hex(data) not in audited:
+        for k, q in dd.quarantine_files(session, stream):
+            if k == log.next_seq:
+                data = q.read_bytes()
                 log.append("recovered", torn_bytes=len(data), torn_sha256=sha256_hex(data))
-                audited.add(sha256_hex(data))
                 rep.actions.append(f"{stream}: appended missing recovered record for {q.name}")
 
     P = pub.records

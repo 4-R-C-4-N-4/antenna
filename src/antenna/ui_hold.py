@@ -107,7 +107,10 @@ class HoldWindow:
     def on_stop(self) -> None:
         if self.c.machine is not None:
             return
-        self.c.stop("user_stop")
+        try:
+            self.c.stop("user_stop")
+        except EngineError:
+            pass  # controller.failed is set; the CLI reports it and asks for recovery
         self._destroy()
 
     def on_close(self) -> None:

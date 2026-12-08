@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+MAX_PRIOR = 1_000_000
+
+
 class ConfigError(ValueError):
     pass
 
@@ -48,9 +51,7 @@ class Config:
         if self.feedback not in ("none", "delayed"):
             raise ConfigError("feedback must be 'none' or 'delayed'")
         for name in ("prior_alpha", "prior_beta"):
-            v = getattr(self, name)
-            if not isinstance(v, int) or isinstance(v, bool) or v < 1:
-                raise ConfigError(f"{name} must be a positive integer")
+            int_in(name, 1, MAX_PRIOR)
         if not isinstance(self.input_modes, list):
             raise ConfigError("input_modes must be a list")
         if not self.input_modes or any(m not in ("mouse", "space") for m in self.input_modes):

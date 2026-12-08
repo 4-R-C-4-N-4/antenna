@@ -132,9 +132,12 @@ def cmd_doctor(dd: DataDir, entropy_check: bool) -> int:
         from antenna.sources import OsEntropySource
 
         n = 1_000_000
-        ones = sum(OsEntropySource().read_bits(n))
-        z = (ones - n / 2) / (n**0.5 / 2)
-        ui_term.info(f"[info] OS entropy balance: {ones}/{n} ones, z = {z:+.2f} (informational only)")
+        try:
+            ones = sum(OsEntropySource().read_bits(n))
+            z = (ones - n / 2) / (n**0.5 / 2)
+            ui_term.info(f"[info] OS entropy balance: {ones}/{n} ones, z = {z:+.2f} (informational only)")
+        except Exception as exc:  # noqa: BLE001 - informational only
+            ui_term.info(f"[info] OS entropy balance check could not run: {exc} (informational only)")
     return EXIT_OK if ok else EXIT_USAGE
 
 
@@ -211,6 +214,10 @@ def cmd_session_run(sid: str, dd: DataDir, clock) -> int:
 
     win = HoldWindow(controller, clock)
     win.run()
+    if controller.failed is not None:
+        ui_term.err(f"the sitting stopped on a write failure: {controller.failed!r}")
+        ui_term.err(f"run `antenna recover {sid}` before the next sitting")
+        return EXIT_VERIFY
     done = len([r for r in controller.public.records if r["type"] in ("hold", "aborted")])
     ui_term.info(f"sitting ended: {done}/{controller.total} slots attempted")
     return EXIT_OK

@@ -307,3 +307,106 @@ def test_vault_paths_only_in_permitted_modules():
         }
         if uses:
             assert p.stem in allowed, f"{p.stem} touches the vault ({uses})"
+
+
+# --- code review 2 --------------------------------------------------------------
+
+
+def test_late_offsets_in_a_completed_hold_fail(dd, clock):
+    sid = finished_session(dd, clock, "LATE1", hi=1, lo=0, baseline=0, hold_bits=2)
+    dd.checkpoints_path.unlink()
+
+    def late(recs):
+        h = next(r for r in recs if r["type"] == "hold")
+        h["offsets_us"] = [0, 100_000]  # deadline 50 ms, limit 40 ms
+        h["max_lateness_us"] = 50_000
+
+    rechain(dd.public_path(sid), late)
+    assert any("deadline window" in e for e in verify_session(dd, sid).errors)
+
+
+def test_vault_values_are_redacted_in_errors(dd, clock):
+    sid = finished_session(dd, clock, "RED", hi=1, lo=0, baseline=0, hold_bits=7)
+    dd.checkpoints_path.unlink()
+    secret = None
+
+    def stringify(recs):
+        nonlocal secret
+        sc = next(r for r in recs if r["type"] == "score")
+        secret = f"{sc['matches']}-SECRET"
+        sc["matches"] = secret
+
+    rechain(dd.vault_path(sid), stringify)
+    errs = verify_session(dd, sid).errors
+    assert errs and all(secret not in e for e in errs) and any("<redacted>" in e for e in errs)
+    rep = analyze(dd, [sid], peek=False, clock=clock)
+    assert secret not in rep.text()
+
+
+def test_final_sitting_must_end_session_complete_and_no_late_peek(dd, clock):
+    sid = finished_session(dd, clock, "FIN", hi=1, lo=0, baseline=0, hold_bits=2)
+    dd.checkpoints_path.unlink()
+
+    def user_stop(recs):
+        se = next(r for r in recs if r["type"] == "sitting_end")
+        se["reason"] = "user_stop"
+
+    rechain(dd.public_path(sid), user_stop)
+    assert any("must end with session_complete" in e for e in verify_session(dd, sid).errors)
+
+
+def test_invalid_calendar_date_and_pathological_lines_fail_cleanly(dd, clock):
+    sid = finished_session(dd, clock, "CAL", hi=1, lo=0, baseline=0, hold_bits=2)
+    dd.checkpoints_path.unlink()
+    rechain(dd.public_path(sid), lambda recs: recs[-1].update(at="2026-02-30T00:00:00.000Z"))
+    assert any("'at'" in e for e in verify_session(dd, sid).errors)
+    p = dd.public_path(sid)
+    p.write_bytes(b'{"a":' + b"9" * 5000 + b"}\n")
+    assert verify_session(dd, sid).errors  # huge integer: error, not exception
+    p.write_bytes(b"[" * 100_000 + b"]" * 100_000 + b"\n")
+    assert verify_session(dd, sid).errors  # deep nesting: error, not exception
+
+
+def test_prior_bound():
+    from antenna.config import MAX_PRIOR, Config, ConfigError
+
+    Config(prior_alpha=MAX_PRIOR, prior_beta=MAX_PRIOR).validate()
+    with pytest.raises(ConfigError):
+        Config(prior_alpha=MAX_PRIOR + 1).validate()
+
+
+def test_identical_torn_tails_twice_are_both_audited(dd, clock):
+    src = DeterministicSource(1)
+    sid = make_session(dd, clock, src, session_id="ID2", hold_bits=2)
+    for _ in range(2):
+        with open(dd.public_path(sid), "ab") as fh:
+            fh.write(b"{")
+        repair_torn(dd, sid, clock)
+        additive_recover(dd, sid, clock)
+    recs = [r for r in read_log(dd.public_path(sid)).good_records if r["type"] == "recovered"]
+    assert len(recs) == 2 and len(dd.quarantine_files(sid, "public")) == 2
+    assert verify_session(dd, sid).clean
+    # third time, interrupted after truncation (no audit yet)
+    with open(dd.public_path(sid), "ab") as fh:
+        fh.write(b"{")
+    st = read_log(dd.public_path(sid))
+    k = len(st.records)
+    dd.write_atomic(dd.quarantine_path(sid, "public", k, sha256_hex(st.torn)), st.torn, exclusive=True)
+    dd.truncate(dd.public_path(sid), st.retained_length)
+    assert any("repair interrupted" in n for n in verify_session(dd, sid).needs)
+    additive_recover(dd, sid, clock)
+    assert verify_session(dd, sid).clean
+    assert sum(r["type"] == "recovered" for r in read_log(dd.public_path(sid)).good_records) == 3
+
+
+def test_recovery_refuses_foreign_session_suffix_before_writing(dd, clock):
+    src = DeterministicSource(1)
+    sid = make_session(dd, clock, src, session_id="OWN")
+    dd.checkpoints_path.unlink()
+    rechain(dd.vault_path(sid), lambda recs: recs[-1].update(session="OTHER"))
+    pub = dd.public_path(sid)
+    pub.write_bytes(pub.read_bytes()[:-1])
+    before = pub.read_bytes()
+    with pytest.raises(RecoveryRefused, match="another session"):
+        repair_torn(dd, sid, clock)
+    assert pub.read_bytes() == before

@@ -404,9 +404,10 @@ class SessionController:
             self._complete()
 
     def stop(self, reason: str) -> None:
-        """End the sitting ('user_stop' or 'window_closed')."""
+        """End the sitting ('user_stop' or 'window_closed'). Raises EngineError on a
+        write failure; ``failed`` is then set and the logs are left for recovery."""
         if self.failed is not None:
-            return  # logs are left for recovery
+            return
         if self.machine is not None and self.machine.state in (ARMED, SAMPLING):
             self.machine.close()
             self._after_event()

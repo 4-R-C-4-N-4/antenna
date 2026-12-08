@@ -6,6 +6,7 @@ Spec sections 14 and 21.6.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -140,6 +141,16 @@ def chain_errors(state: LogState, session: str | None = None) -> list[str]:
     if state.torn is not None:
         errors.append(f"torn tail ({len(state.torn)} bytes after the last newline)")
     return errors
+
+
+def _fsync_dir_strict(path: Path) -> None:
+    if sys.platform == "win32":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -292,27 +303,47 @@ class DataDir:
             fh.flush()
             os.fsync(fh.fileno())
 
-    def write_atomic(self, path: Path, data: bytes) -> None:
-        """Publish a complete, fsynced file under its final name (never partial)."""
+    def write_atomic(self, path: Path, data: bytes, *, exclusive: bool = False) -> None:
+        """Publish a complete, fsynced file under its final name (never partial).
+
+        The containing directory (and its parent, if the directory was just
+        created) is fsynced so the entry survives power loss. With
+        ``exclusive`` an existing file is never replaced.
+        """
+        created_dir = not path.parent.exists()
         path.parent.mkdir(parents=True, exist_ok=True)
+        if created_dir:
+            _fsync_dir_strict(path.parent.parent)
         tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
         with open(tmp, "wb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
-        _fsync_dir(path.parent)
+        if exclusive:
+            try:
+                os.link(tmp, path)  # fails if path exists
+            finally:
+                os.unlink(tmp)
+        else:
+            os.replace(tmp, path)
+        _fsync_dir_strict(path.parent)
 
     def stream_path(self, session: str, stream: str) -> Path:
         return self.public_path(session) if stream == "public" else self.vault_path(session)
 
-    def quarantine_path(self, session: str, stream: str, stamp: str) -> Path:
-        return self.quarantine_dir / f"{session}.{stream}.{stamp}.torn"
+    def quarantine_path(self, session: str, stream: str, seq: int, digest: str) -> Path:
+        """Keyed by stream, the seq the repair's `recovered` record takes, and the bytes."""
+        return self.quarantine_dir / f"{session}.{stream}.seq{seq}.{digest[:16]}.torn"
 
-    def quarantine_files(self, session: str, stream: str) -> list[Path]:
+    def quarantine_files(self, session: str, stream: str) -> list[tuple[int, Path]]:
         if not self.quarantine_dir.exists():
             return []
-        return sorted(self.quarantine_dir.glob(f"{session}.{stream}.*.torn"))
+        out = []
+        for q in sorted(self.quarantine_dir.glob(f"{session}.{stream}.seq*.torn")):
+            m = re.match(rf"^{re.escape(session)}\.{stream}\.seq(\d+)\.[0-9a-f]{{16}}\.torn$", q.name)
+            if m:
+                out.append((int(m.group(1)), q))
+        return out
 
     def checkpoint_targets(self) -> list[str]:
         st = read_log(self.checkpoints_path)

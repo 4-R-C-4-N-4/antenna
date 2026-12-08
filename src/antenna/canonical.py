@@ -72,8 +72,8 @@ def parse_line(line: bytes) -> dict:
         obj = json.loads(line.decode("utf-8"), object_pairs_hook=_no_duplicates)
     except CanonicalError:
         raise
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CanonicalError(f"unparseable line: {exc}") from exc
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:  # incl. JSONDecodeError, huge ints
+        raise CanonicalError(f"unparseable line: {type(exc).__name__}") from exc
     if not isinstance(obj, dict):
         raise CanonicalError("record is not an object")
     try:

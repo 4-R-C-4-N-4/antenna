@@ -211,7 +211,9 @@ def test_interrupted_truncation_appends_missing_recovered(dd, clock):
         fh.write(b"torn-bytes")
     st = read_log(dd.public_path(sid))
     # emulate a crash after quarantine + truncate, before the recovered record
-    dd.write_new_file(dd.quarantine_path(sid, "public", "x"), st.torn)
+    from antenna.canonical import sha256_hex
+
+    dd.write_new_file(dd.quarantine_path(sid, "public", len(st.records), sha256_hex(st.torn)), st.torn)
     dd.truncate(dd.public_path(sid), st.retained_length)
     chk = verify_session(dd, sid)
     assert any("quarantine" in n for n in chk.needs)

@@ -91,9 +91,8 @@ def calibrate(dd: DataDir, until: date, prior: tuple[int, int], clock: Clock) ->
     data = canonical(payload)
     h = sha256_hex(data)
     path = dd.channel_dir / f"channel-{h[:12]}.json"
+    # compute summaries first: a numerical failure must not leave an artifact behind
+    summaries = {k: lean_summary(g["m"], g["n"], prior) for k, g in keys.items() if g["n"] > 0}
     if not path.exists() or path.read_bytes() != data:
         dd.write_atomic(path, data)  # complete file under its final name, or a damaged one replaced
-    summaries = {
-        k: lean_summary(g["m"], g["n"], prior) for k, g in keys.items() if g["n"] > 0
-    }
     return CalibrationResult(path, payload, skipped, summaries)

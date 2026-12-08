@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from antenna.canonical import commitment, sha256_hex
+from antenna.config import MAX_PRIOR
 from antenna.engine import ABORT_REASONS, session_end_fields
 from antenna.store import DataDir, LogState, chain_errors, read_log
 
@@ -40,7 +42,13 @@ def _str(v) -> bool:
 
 
 def _iso(v) -> bool:
-    return isinstance(v, str) and bool(ISO_RE.match(v))
+    if not (isinstance(v, str) and ISO_RE.match(v)):
+        return False
+    try:
+        datetime.strptime(v, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        return False
+    return True
 
 
 def _iso_or_none(v) -> bool:
@@ -130,10 +138,10 @@ CHECKPOINT_SCHEMAS = {
 }
 
 SETTINGS_SCHEMA = {
-    "hold_bits": lambda v: _int(v) and v >= 1,
-    "bits_per_second": lambda v: _int(v) and v >= 1,
+    "hold_bits": lambda v: _int(v) and 1 <= v <= 10_000,
+    "bits_per_second": lambda v: _int(v) and 1 <= v <= 500,
     "max_lateness_ms": lambda v: _int(v) and v >= 1,
-    "release_settle_ms": lambda v: _int(v) and v >= 1,
+    "release_settle_ms": lambda v: _int(v) and 1 <= v <= 200,
     "input_modes": lambda v: isinstance(v, list) and len(v) > 0 and all(m in ("mouse", "space") for m in v),
     "feedback": lambda v: v in ("none", "delayed"),
     "source": _str,
@@ -143,7 +151,7 @@ SETTINGS_SCHEMA = {
 }
 
 
-def check_schema(rec: dict, schemas: dict, where: str) -> None:
+def check_schema(rec: dict, schemas: dict, where: str, *, redact: bool = False) -> None:
     for k, ok in COMMON.items():
         if k not in rec or not ok(rec[k]):
             raise SchemaError(f"{where}: missing or invalid common field {k!r}")
@@ -158,7 +166,8 @@ def check_schema(rec: dict, schemas: dict, where: str) -> None:
         if k not in rec:
             raise SchemaError(f"{where}: missing field {k!r}")
         if not ok(rec[k]):
-            raise SchemaError(f"{where}: invalid {k!r}: {rec[k]!r}")
+            shown = "<redacted>" if redact else repr(rec[k])
+            raise SchemaError(f"{where}: invalid {k!r}: {shown}")
 
 
 @dataclass
@@ -202,6 +211,21 @@ def checkpoint_log_errors(dd: DataDir) -> list[str]:
         except SchemaError as exc:
             errs.append(str(exc))
     return [f"checkpoints.jsonl: {e}" for e in errs]
+
+
+def _timing_ok(rec: dict, rate: int, max_lateness_ms: int) -> list[str]:
+    """Completed holds must match the absolute schedule within the plan's lateness limit."""
+    limit_us = max_lateness_ms * 1000
+    worst = 0
+    for i, off in enumerate(rec["offsets_us"]):
+        deadline_us = ((i * 1_000_000_000) // rate) // 1000
+        late = off - deadline_us
+        if late < -1 or late > limit_us + 1:  # 1 us for integer flooring
+            return [f"bit {i} offset {off} us is outside its deadline window"]
+        worst = max(worst, late)
+    if rec["max_lateness_us"] > limit_us + 1 or rec["max_lateness_us"] < worst - 1:
+        return ["max_lateness_us inconsistent with offsets or above the plan limit"]
+    return []
 
 
 def _bits_ok(rec: dict, hold_bits: int, exact: bool) -> list[str]:
@@ -273,7 +297,7 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
     for r in P:
         check_schema(r, PUBLIC_SCHEMAS, f"public seq {r['seq']}")
     for r in V:
-        check_schema(r, VAULT_SCHEMAS, f"vault seq {r['seq']}")
+        check_schema(r, VAULT_SCHEMAS, f"vault seq {r['seq']}", redact=True)
 
     # --- plan and assignment ---------------------------------------------
     plan, assignment = P[0], V[0]
@@ -284,15 +308,19 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
         chk.errors.append("vault seq 0 is not an assignment")
         return
     st = plan["settings"]
-    if set(st) != set(SETTINGS_SCHEMA) or not all(ok(st[k]) for k, ok in SETTINGS_SCHEMA.items()):
-        chk.errors.append("plan settings malformed")
+    if (
+        set(st) != set(SETTINGS_SCHEMA)
+        or not all(ok(st[k]) for k, ok in SETTINGS_SCHEMA.items())
+        or st["max_lateness_ms"] > 1000 // st["bits_per_second"] - 1
+    ):
+        chk.errors.append("plan settings malformed or out of bounds")
         return
     counts = plan["slots"]
     if set(counts) != {"total", "target_hi", "target_lo", "baseline"} or not all(_nonneg(v) for v in counts.values()):
         chk.errors.append("plan slot counts malformed")
         return
     prior = plan["prior"]
-    if set(prior) != {"alpha", "beta"} or not all(_int(v) and v >= 1 for v in prior.values()):
+    if set(prior) != {"alpha", "beta"} or not all(_int(v) and 1 <= v <= MAX_PRIOR for v in prior.values()):
         chk.errors.append("plan prior malformed")
         return
     slots = assignment["slots"]
@@ -365,7 +393,10 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
                 chk.errors.append(f"{where}: second terminal record for slot {r['slot']}")
             if (r["source"], r["generation"]) != (st["source"], st["generation"]):
                 chk.errors.append(f"{where}: source/generation differ from the plan")
-            chk.errors += [f"{where}: {e}" for e in _bits_ok(r, hold_bits, exact=(t == "hold"))]
+            bit_errs = _bits_ok(r, hold_bits, exact=(t == "hold"))
+            chk.errors += [f"{where}: {e}" for e in bit_errs]
+            if t == "hold" and not bit_errs:
+                chk.errors += [f"{where}: {e}" for e in _timing_ok(r, st["bits_per_second"], st["max_lateness_ms"])]
             if t == "hold" and r["input"] not in st["input_modes"]:
                 chk.errors.append(f"{where}: input {r['input']!r} not enabled")
             terminal[r["slot"]] = r
@@ -387,6 +418,8 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
                 chk.errors.append(f"{where}: sitting_end without matching sitting_start")
             if r["reason"] == "session_complete" and len(terminal) != total:
                 chk.errors.append(f"{where}: session_complete with unattempted slots")
+            if len(terminal) == total and r["reason"] not in ("session_complete", "crash"):
+                chk.errors.append(f"{where}: the final sitting must end with session_complete (or crash)")
             if pending_shown is not None:
                 chk.errors.append(f"{where}: sitting ended with slot {pending_shown} open")
             sitting_open = False
@@ -401,6 +434,8 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
                 chk.errors.append(f"{where}: session_end inside an open sitting")
             session_end = r
         elif t == "peek":
+            if len(terminal) == total:
+                chk.errors.append(f"{where}: peek after every slot was attempted")
             if r["slots_attempted"] != len(terminal):
                 chk.errors.append(f"{where}: slots_attempted {r['slots_attempted']} != {len(terminal)}")
         elif t == "recovered":
@@ -443,11 +478,20 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
     if len(terminal) == total and session_end is None:
         chk.needs.append("all slots attempted but session_end missing")
     pub_anchor = max((r["seq"] for r in P if r["type"] in PUBLIC_ANCHORS), default=0)
-    vault_anchor = max((r["seq"] for r in V if r["type"] in VAULT_ANCHORS), default=0)
+    vault_anchor = max(
+        (r["seq"] for r in V if r["type"] in VAULT_ANCHORS or (r["type"] == "score" and r["recovered"])),
+        default=0,
+    )
     if ck is None or ck["public"]["seq"] < pub_anchor or ck["vault"]["seq"] < vault_anchor:
         chk.needs.append("checkpoint missing after the latest plan/sitting_end/peek/session_end/recovered")
-    for state, stream in ((pub, "public"), (vault, "vault")):
-        audited = {r["torn_sha256"] for r in state.good_records if r["type"] == "recovered"}
-        for q in dd.quarantine_files(session, stream):
-            if sha256_hex(q.read_bytes()) not in audited:
-                chk.needs.append(f"quarantine file {q.name} has no recovered record")
+    for recs, stream in ((P, "public"), (V, "vault")):
+        for k, q in dd.quarantine_files(session, stream):
+            digest = sha256_hex(q.read_bytes())
+            if k < len(recs):
+                r = recs[k]
+                if r["type"] != "recovered" or r["torn_sha256"] != digest:
+                    chk.errors.append(f"quarantine file {q.name}: {stream} seq {k} is not its recovered record")
+            elif k == len(recs):
+                chk.needs.append(f"quarantine file {q.name} has no recovered record (repair interrupted)")
+            else:
+                chk.errors.append(f"quarantine file {q.name}: {stream} log is shorter than its repair point")
