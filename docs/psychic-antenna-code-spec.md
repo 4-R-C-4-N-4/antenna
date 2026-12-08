@@ -1,10 +1,15 @@
 # Psychic antenna: code specification
 
-Status: draft v3 (first approach), ready to implement Phase 0
+Status: draft v9 (first approach; Phase 0 contract revised after six
+reviews; review 6 verdict GREEN, see `docs/reviews/`), ready to implement Phase 0
 Goals: [`GOALS.md`](../GOALS.md) (why, hypotheses, success criteria)
 Background: *Psychic Antenna Survey and Architecture*
 (`psychic-antenna-survey.pdf`). The survey's phase numbering predates this
 spec; where they differ, this spec wins.
+
+Sections 1-20 describe the whole v1 design. **Section 21 is the binding
+Phase 0 implementation contract**; where it is more specific than an
+earlier section, section 21 wins for Phase 0.
 
 ## 1. Purpose
 
@@ -15,8 +20,8 @@ willing from the random bits alone.
 
 Two uses share one primitive, the **hold**:
 
-- **Measurement.** The user declares HI or LO (or baseline), holds, and the
-  sampled bits are scored against the declaration. This calibrates the
+- **Measurement.** The user is given HI, LO or baseline, holds, and the
+  sampled bits are scored against that instruction. This calibrates the
   user's personal channel.
 - **Speller.** The user holds a sealed message in mind. The system shows a
   question that splits its belief over messages into two halves; the user
@@ -31,32 +36,45 @@ does not move, the strength label reads `none`, and the logs prove it.
 
 1. **Python first, not Rust.** Nothing is compute-bound; bits arrive at
    human speed and the LLM is the slow part. Python 3.12, standard library
-   first, runs on Windows, macOS and Linux with no build chain. Revisit
-   packaging (frozen app or single binary) only after Phase 2.
+   first, runs on Windows, macOS and Linux. Requires a Tk-enabled Python
+   with a graphical display for the hold window. Revisit packaging after
+   Phase 2.
 2. **One action.** The user only ever wills one bit per hold (explicit
    channel) or holds a whole target in mind (holistic channel, section 11).
    Encoding is the system's job, not the user's.
 3. **Blind decoder.** Declarations, sealed targets and scores live in a
-   vault that decoder, speller and LLM code cannot read (section 12). This
+   vault that decoder, speller and LLM code do not read (section 13). This
    is what makes the chance distribution of every speller result exact.
 4. **Decoder before LLM.** A Bayesian channel model estimates the user's
    per-bit lean. The LLM supplies priors, questions and narration; it
    never sets the claimed strength.
 5. **Score closeness, not exact hits.** Bit-match rate, log-likelihood and
    target rank, not exact-symbol hits.
-6. **Rand always fires; the hold gates sampling.** Bits are sampled at a
-   fixed rate only while the hold is down, for a fixed count per hold.
-7. **Append-only logging.** Every record is written once, hash-chained,
-   never edited. Analysis reads logs; it never modifies them.
-8. **Local only.** No network calls except to a local LLM endpoint the
-   user configures. No telemetry.
+6. **Rand always fires; the hold gates sampling.** Bits are sampled on a
+   fixed absolute schedule only while the hold is down, for a fixed count
+   per hold. The hold boundary is defined by accepted input events (a
+   desktop event loop cannot see the physical key), and actual sample
+   times are logged.
+7. **Random assignment.** In measurement sessions HI/LO/baseline is
+   assigned by the plan (counts fixed by the plan, order shuffled), not
+   chosen by the user, so source bias cancels in the within-session HI−LO
+   contrast.
+8. **Append-only logging.** Every record is written once, hash-chained,
+   never edited. Analysis never modifies records; it only appends an
+   audit `peek` record, and a checkpoint covering it, when asked to look
+   at an unfinished session.
+   Recovery appends records; the one truncation it may perform (a torn,
+   never-checkpointed tail) is quarantined and audited (section 21.6).
+9. **Local only.** No network calls except to a local LLM endpoint the
+   user configures (Phase 3+). No telemetry.
 
 ## 3. Scope
 
-Phase 0, and nothing else until it works: binary HI/LO/baseline holds, OS
-entropy, the press-and-hold window, vault plus hash-chained JSONL logs,
-`analyze` match rates, and a frozen channel-model file written by
-`calibrate`.
+Phase 0, and nothing else until it works: the section 21 contract —
+pre-registered measurement sessions of HI/LO/baseline slots, OS entropy,
+the press-and-hold window, vault plus hash-chained JSONL logs with
+checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`,
+`verify-log` and `recover`.
 
 In scope for v1 overall: Phases 0-4 (section 18) — measurement,
 calibration with mental modes and sham, codebook speller, LLM-prior speller
@@ -84,42 +102,47 @@ antenna/
     config.py          # TOML loading, defaults, validation
     sources.py         # BitSource implementations (section 6)
     encoding.py        # bit packing, alphabets, codebook patterns (section 7)
-    protocol.py        # plans, condition randomisation, target sealing
-    engine.py          # hold state machine (section 8)
+    canonical.py       # canonical JSON + hashing (section 21.6)
+    protocol.py        # plans, slot assignment, commitments
+    engine.py          # hold state machine, Tk-free (sections 8, 21.4)
     scoring.py         # bit-match, log-likelihood, rank statistics
+    stats.py           # Beta quantiles, permutation tests (section 21.8)
     channel.py         # channel model fit + frozen file (section 9)
     speller.py         # posterior-matching decoder (section 10)
     holistic.py        # holistic-channel decoder (section 11)
     llm.py             # HTTP client: logprobs + chat (section 12)
     narrator.py        # narration + template fallback (section 12)
     features.py        # feature DSL + freeze files (section 12)
-    store.py           # append-only writer, hash chain, vault (section 14)
+    store.py           # append-only writer, hash chain, vault, lock
     analysis.py        # reports, held-out evaluation
     ui_term.py         # terminal prompts
-    ui_hold.py         # press-and-hold window (section 8.1)
+    ui_hold.py         # tkinter press-and-hold window (section 21.5)
   tests/
   data/                # created at runtime, gitignored
     sessions/
     vault/
     channel/
     features/
+    checkpoints.jsonl
 ```
 
-Phase 0 builds only `sources`, `encoding` (1-bit), `protocol`, `engine`,
-`scoring`, `channel`, `store`, `analysis`, `ui_term` and `ui_hold`.
+Phase 0 builds only `sources`, `encoding` (1-bit), `canonical`,
+`protocol`, `engine`, `scoring`, `stats`, `channel`, `store`, `analysis`,
+`cli`, `config`, `ui_term` and `ui_hold`.
 
-Import rules, enforced by a test that walks imports with `ast`:
+Import rules, enforced by a test that walks imports with `ast`. These are
+guardrails for trusted code, not a security boundary against hostile
+code:
 
 - Only `store.py` writes files.
 - Only `llm.py` opens network connections; only `speller.py`,
   `narrator.py` and `features.py` import it.
-- Only `engine.py` (declaration capture and reveal), `channel.py` and
-  `analysis.py` (offline scoring) may obtain a vault reader. `speller.py`,
-  `holistic.py`, `llm.py`, `narrator.py` and `features.py` must not import
-  it, directly or transitively.
-- `engine.py` depends on interfaces (`BitSource`, `Store`, `Vault`,
-  `Clock`, `HoldInput`, `Decoder`), so tests inject deterministic sources,
-  a fake clock, simulated press/release events and fake decoders.
+- Only `engine.py`, `channel.py` and `analysis.py` may obtain a vault
+  reader. `speller.py`, `holistic.py`, `llm.py`, `narrator.py` and
+  `features.py` must not import it, directly or transitively.
+- `engine.py` never imports `tkinter`. It consumes timestamped events and
+  depends on interfaces (`BitSource`, `Store`, `Vault`, `Clock`), so tests
+  drive it with a fake clock and simulated events.
 
 Runtime dependencies: standard library only through Phase 4. `pytest` is
 dev-only.
@@ -127,36 +150,47 @@ dev-only.
 ## 5. Core concepts
 
 - **Bit**: one random 0 or 1 from the antenna, MSB first when packed.
-- **Hold**: press and hold the input. Sampling runs only while held, at a
-  fixed rate, for exactly `hold_bits` bits. The hold is the unit of
-  willing. (Spec v2 called this a "block".)
-- **Declared bit**: the bit the user wills for a hold: `1` (HI), `0` (LO)
-  or `null` (baseline). Captured to the vault before any bits are sampled.
+- **Hold**: starts at an accepted press; completes at the on-time read of
+  its last bit, or aborts at an accepted release of the owning input, focus
+  loss, close or a timing fault. Sampling runs only within it, on a fixed
+  schedule. A completed hold has exactly
+  `hold_bits` bits, the last read on time; an aborted one has at most
+  `hold_bits`, possibly none. Every hold
+  and abort record carries the plan's source and generation labels.
+- **Session**: a pre-registered set of **slots**, created by `plan new`
+  with its plan record, run across one or more **sittings**. A session is
+  complete when every slot has exactly one terminal record.
+- **Slot**: one scheduled hold attempt with a pre-assigned instruction.
+  Every attempt consumes its slot; aborted slots are never retried.
+- **Instruction / declared bit**: `1` (HI), `0` (LO) or `null`
+  (baseline) for measurement slots, assigned by the plan; in the speller,
+  the user's own declaration of which side their target is on.
 - **Question**: optional context for a hold: two labelled sets, one HI and
-  one LO. Null in Phase 0. In the speller the declared bit is "the side my
-  sealed target is on".
-- **Condition**: `target` (declared HI/LO), `baseline` (hold, don't send),
-  `sham` (declared; feedback replayed from an earlier hold while real bits
-  are sealed unseen; Phase 1+).
+  one LO. Null in Phase 0.
+- **Condition**: `target` (HI/LO), `baseline` (hold, don't send), `sham`
+  (Phase 1+: feedback replayed from an earlier hold while real bits are
+  sealed unseen).
 - **Channel**: `explicit` (will one bit) or `holistic` (hold the whole
   target in mind; section 11).
 - **Mental mode**: `push`, `pull`, `picture`, `sound`, `meaning`. A logged
-  independent variable, randomised when compared (Phase 1+).
-- **Feedback**: `delayed` (result after the hold seals), `none` (result
-  only in analysis), `question` (speller: the next question reflects the
-  updated posterior). There is never a live meter during a hold: with
-  release-to-abort, a meter would let the user abandon holds that look bad.
-- **Lean (q)**: probability that a sampled bit equals the declared bit.
-  Chance is 0.50. q < 0.50 is a real, signed channel ("psi-missing").
-- **Channel model**: the fitted posterior over q for a condition key,
+  independent variable, randomised when compared (Phase 1+). Null in
+  Phase 0.
+- **Feedback**: `none` (default: outcomes only in analysis after the
+  session completes, unless the user explicitly peeks, which is recorded), `delayed` (the hold's match count after it seals),
+  `question` (speller: the next question reflects the posterior). There is
+  never a live meter during a hold.
+- **Lean (q)**: probability that a sampled bit equals the declared bit,
+  under the model that bits are conditionally independent fair coins
+  absent an effect. Chance is 0.50. q < 0.50 is a real, signed channel
+  ("psi-missing").
+- **Channel model**: the fitted posterior over q per condition key,
   frozen to a hashed file that later plans cite.
-- **Sealed target**: a speller round's message, written to the vault
-  before the round's first hold, never readable by decoder or LLM code.
-- **Plan**: the pre-registration record — mode, hold size, rate, hold or
-  round count, condition mix, feedback, cited channel-model hash, primary
-  metric, stopping rule — written and hashed before the first hold. Plans
-  cannot change mid-session; you abandon and start a new one.
-- **Session**: the run of one plan: one session log plus one vault file.
+- **Commitment**: `sha256` of canonical JSON containing a secret random
+  nonce of at least 128 bits plus the committed value. Public logs carry
+  commitments; the vault carries openings. Without the nonce a
+  two-valued declaration's hash would reveal it.
+- **Peek**: viewing outcomes of an incomplete session. Allowed, but
+  recorded in that session's log (section 21.8).
 
 ## 6. Antenna sources
 
@@ -167,19 +201,20 @@ class BitSource(Protocol):
     def read_bits(self, n: int) -> list[int]: ...
 ```
 
-- **OsEntropySource** (default): `secrets.token_bytes`, unpacked MSB
-  first, `source: "os_entropy"`. A CSPRNG seeded from system entropy, not
-  a quantum device; the bits of a hold are largely determined by kernel
-  state before the press. Records carry `generation: "csprng_on_demand"`
-  so a later hardware A/B can treat generation timing as a variable
-  (GOALS.md, "pre-recorded randomness").
+- **OsEntropySource** (default): each bit is the most significant bit of
+  one fresh byte from `secrets.token_bytes`; the other seven bits are
+  discarded. `source: "os_entropy"`, `generation: "csprng_on_demand"`.
+  This is CSPRNG output requested at sample time, not a quantum device.
+  Depending on the OS, the output may be largely determined by generator
+  state that existed before the press; the generation label exists so a
+  later hardware A/B can treat that as a variable.
 - **DeterministicSource(seed)** and **ReplaySource(bits)**: tests and sham
-  feedback. `experimental: False`; the engine refuses them for real holds,
-  so test data can never contaminate a session log unlabelled.
+  feedback. `experimental: False`; the engine refuses non-experimental
+  sources unless constructed in test mode, and their records carry their
+  real source name.
 - **SimulatedSenderSource(q, seed)**: test-only positive control. Through
   a test hook it learns the current declared bit and emits bits matching
-  it with probability q. `experimental: False`. Proves the pipeline can
-  find a signal when one exists (section 16).
+  it with probability q. `experimental: False`.
 - **HardwareRngSource**: stub raising `NotImplementedError`, shape
   documented (USB serial noise-diode device, `source:
   "hardware:<device-id>"`). The code must not assume it is equivalent to
@@ -189,114 +224,94 @@ class BitSource(Protocol):
 
 `encoding.py` provides pure functions with golden-vector tests:
 `pack_bits`, `unpack_bits`, `bits_to_symbols`, `symbol_bits`, `render`,
-and `pattern(codebook_item, n_bits)` for the holistic channel.
+and `pattern(codebook_item, n_bits)` for the holistic channel. Bits are
+stored in records as strings of `0`/`1`.
 
 - **5-bit alphabet** (holistic letters): values 0-25 are `A`-`Z`, 26 space,
-  27 `.`, 28 `?`, 29 `'`, 30 `-`, 31 a control symbol shown as `·`. Every
-  outcome is displayable and no code is wasted.
+  27 `.`, 28 `?`, 29 `'`, 30 `-`, 31 a control symbol shown as `·`.
 - **Speller alphabet** (Phase 3): `A`-`Z`, space, `⌫` (backspace),
   `■` (end of message).
 - **Codebook patterns** (Phase 2/4): each codebook item gets a fixed bit
-  pattern, chosen once and hashed with the codebook. Whether patterns
-  should be maximally separated codes is an open decision.
+  pattern, chosen once and hashed with the codebook.
 
 ## 8. Hold engine
 
-`engine.py` runs one hold as a state machine:
+`engine.py` runs one slot as a state machine:
 
 ```text
-PLANNED -> DECLARED -> ARMED -> SAMPLING -> SEALED -> REVEALED
-                                   \-> ABORTED (released early)
+SHOWN -> ARMED -> SAMPLING -> SEALED -> (REVEALED)
+           |          \-> ABORTED
+           \-> ABORTED (window closed or focus lost before press)
 ```
 
-1. **PLANNED**: condition, channel, mode, feedback and question (if any)
-   come from the plan or the speller.
-2. **DECLARED**: the user picks HI or LO (target/sham) in the hold window;
-   baseline declares `null`. The declaration is written to the vault, and
-   a `declaration` stub (hold id, timestamp, hash of the vault record) to
-   the session log, *before* any bits are sampled. This ordering is the
-   experiment. In speller rounds the engine also records the expected
-   side computed from the sealed target; a mismatch is logged in the vault
-   as `declaration_error: true`, never corrected.
-3. **ARMED**: the window shows the instruction and waits. No sampling,
-   however long the user takes.
-4. **SAMPLING**: press starts and hold sustains sampling at
-   `bits_per_second` (default 20) for exactly `hold_bits` (default 200,
-   about 10 s). Bits are generated on demand. Each bit's monotonic offset
-   from `hold_started_at` is recorded (`bit_times_ms`) so within-hold
-   features are testable later.
-5. **SEALED**: raw bits and generation timestamp are written to the
-   session log; the score against the declaration is written to the
-   vault. Sham holds show replayed feedback and seal real bits unseen
-   (`feedback_source: "replay"`).
-6. **REVEALED**: feedback per condition; `revealed_at` logged.
+1. **SHOWN**: the slot's instruction is displayed; a public `shown` record
+   is written and fsynced. The instruction itself was committed in the
+   plan before the session began (section 21.3). This ordering — committed
+   instruction, then bits — is the experiment.
+2. **ARMED**: waits for a press. No sampling, however long the user takes.
+3. **SAMPLING**: an accepted press starts the schedule; bits are read one
+   at a time at absolute deadlines (section 21.4). Bits stay in memory
+   until the hold ends.
+4. **SEALED**: the `hold` record (bits, actual offsets) is written to the
+   public log and the `score` record to the vault, both fsynced.
+5. **REVEALED**: only with `delayed` feedback: the match count is shown
+   and a `reveal` record appended.
 
-Per-hold timestamps: `declared_at`, `hold_started_at`, `hold_ended_at`,
-`generated_at`, `revealed_at` (UTC ISO 8601 plus monotonic readings), with
-`hold_duration_ms`, `bits_per_second` and `input` (`mouse` | `space`).
+Early release, focus loss, window close or a timing fault aborts the slot:
+an `aborted` record with reason and the bits read before the abort (up to
+`hold_bits`, possibly none; only a timing abort on the final read can hold
+all of them) is written; partial bits are never scored
+or fed to a decoder, never deleted. The slot is consumed. No bit values or
+running score are shown during a hold, so the user cannot abort on the
+basis of the outcome; abort counts are reported by assigned arm to help
+judge whether completion differed by arm. They cannot prove acquisition
+and completion were independent of assignment (section 21.8).
 
-Early release, focus loss or closing the window aborts the hold: an
-`aborted` record with the reason and partial bits is written; partial bits
-are never scored or fed to a decoder, and never deleted, so a pattern of
-early releases stays visible. In the speller an aborted hold re-asks the
-same question. Because no bit values or running score are shown during a
-hold, aborting cannot select for good outcomes.
-
-Holding past completion does nothing; the window prompts for release
-before arming the next hold, so one long hold cannot run holds together.
+Holding past completion does nothing; the next slot is shown only after
+the user clicks "Next", and its hold needs a fresh press (section 21.5).
 Baseline uses the identical hold with a "hold, don't send" instruction, so
-the motor action is constant and only the sending differs.
-
-Condition order in measurement sessions is randomised at plan creation
-with `secrets`-seeded shuffling and stored in the plan; the UI shows only
-the current hold's instruction, so order cannot be gamed or dreaded.
-
-### 8.1 Hold window
-
-`ui_hold.py` is a small `tkinter` window (standard library, same on all
-three platforms; a terminal cannot report key release): the instruction or
-question at the top, one large "Press and hold to send" button, a progress
-bar below showing bits remaining, never bit values. Mouse press/release
-and spacebar press/release both produce `HoldInput` events (`pressed`,
-`released`); spacebar auto-repeat while held is ignored. The engine sees
-only `HoldInput`, never `tkinter`. In speller mode the question shows the
-two sets side by side, labelled HI and LO, with declaration buttons under
-them. The input used is logged per hold.
+the motor action is constant.
 
 ## 9. Channel model and calibration
 
-`scoring.py` computes per hold: matches `m` of `n` bits against the
-declared bit, match rate, and the log-likelihood ratio at a given q:
+`scoring.py` computes per hold: ones `k` of `n` bits; for target holds,
+matches `m` (`k` if HI, `n − k` if LO); and the log-likelihood ratio at a
+given q:
 
 ```text
 LLR(q) = m * log(q / 0.5) + (n - m) * log((1 - q) / 0.5)
 ```
 
-Baseline holds are scored against both HI and LO to measure drift.
-
 `channel.py` fits a Beta posterior over q per condition key
 `(channel, mode, feedback, source)`: prior `Beta(a0, b0)`, default
-`Beta(100, 100)` centred on chance, then `alpha += m`, `beta += n - m`
-over completed target and sham holds (sham scored on its real bits).
-Sparse keys shrink toward the pooled posterior; every number reports the
-hold count behind it.
+`Beta(100, 100)`, then `alpha += m`, `beta += n − m` over completed
+target holds. In Phase 0 keys are fitted independently; shrinkage toward a
+pooled estimate is a Phase 1 decision. Every number reports the hold
+count behind it.
 
 Strength label, computed only from the posterior, never by user or LLM:
 
-- `none`: the 95% credible interval for q includes 0.50;
+- `none`: the equal-tailed 95% credible interval for q includes 0.50;
 - `weak`: the interval excludes 0.50 and |q̂ − 0.5| < 0.02;
 - `moderate`: the interval excludes 0.50 and |q̂ − 0.5| ≥ 0.02.
 
-The sign is reported separately (`lean: "toward" | "away"`); a reliable
-lean away from the target is a usable channel.
+The sign is reported separately: `lean` is `toward` (q̂ > 0.5), `away`
+(q̂ < 0.5) or `neutral` (q̂ = 0.5).
 
-`antenna calibrate --until YYYY-MM-DD` fits on sessions before the cut and
-writes `data/channel/<id>.json` (posterior parameters per key, hold counts,
-source sessions and their hashes, prior, fit time) plus its SHA-256.
-Speller plans cite a channel file by hash. The decoder uses that frozen
-model; **it never updates q online from speller holds**, because doing so
-would need the sealed declarations. A decoder that has seen the data it is
-judged on is reported as in-sample, in those words.
+The Beta-binomial model assumes conditionally independent bits. Because
+that may fail (source bias, within-hold dependence), the **primary**
+measurement test is at the hold level and uses the actual random
+assignment: the HI−LO separation in mean ones-fraction, with a
+permutation test over the HI/LO labels of completed target holds within
+each session, never across sessions (section 21.8). The Beta lean is a secondary, model-based summary.
+
+`antenna calibrate --until YYYY-MM-DD` writes a frozen channel file
+(section 21.8). Speller plans cite a channel file by hash. The decoder uses
+that frozen model; **it never updates q online from speller holds**,
+because doing so would need the sealed declarations. If the cited key's
+label is `none`, the speller freezes q = 0.50 for it and labels any output
+"prior only". A decoder that has seen the data it is judged on is
+reported as in-sample, in those words.
 
 ## 10. Speller (explicit channel)
 
@@ -313,208 +328,169 @@ P(m) ∝ P(m) · L(LO)  for m in B
 ```
 
 At q = 0.50 the posterior does not move. At q < 0.50 the update reads the
-stream as inverted, automatically. In v1 `q` is the posterior mean of the
-cited channel key; integrating over the Beta posterior is an open
-decision.
+stream as inverted, automatically. These likelihoods hold for independent
+Bernoulli samples at fixed q. Integrating over the Beta posterior instead
+of using q̂ is an open decision.
 
 ### 10.2 Partition rule
 
-Deterministic given the posterior: sort messages by posterior mass (ties
-by codebook index), then assign each in turn to whichever side has less
-mass so far. Which side is labelled HI is a `secrets` coin flip per
-question, logged, so "the likelier side is HI" cannot become a habit. The
-partition depends only on the posterior, which depends only on the bits
-and the prior, never on declarations.
+Deterministic given the posterior and logged, target-independent
+randomness: sort messages by posterior mass, breaking ties by a
+per-question random permutation drawn from `secrets` and logged, then
+assign each in turn to whichever side has less mass so far. Which side is
+labelled HI is a logged `secrets` coin flip per question. The partition
+never depends on declarations.
 
 ### 10.3 Codebook speller (Phase 2)
 
-- Message space: a fixed codebook of `N` items (default 32 short,
-  concrete, distinct words), uniform prior, codebook hash in the plan.
-- Target: assigned per round by `secrets` from the codebook, sealed in the
-  vault, shown only to the user in the hold window. System-assigned
-  targets keep the chance distribution exact.
+- Message space: a fixed codebook of `N` items (default 32), uniform
+  prior, codebook hash in the plan.
+- Target: assigned per round by `secrets` from the codebook, committed in
+  the public log, sealed in the vault, shown only to the user.
 - Stopping rule: a fixed, pre-declared number of questions per round
-  (default 10). No adaptive stopping in v1.
+  (default 10). Aborted holds re-ask the same question up to a
+  pre-declared retry limit; a round that hits the limit ends as
+  `incomplete` and is still analysed under a frozen missingness rule.
 - Output: ranked codebook with posterior masses.
 
 Scoring per round:
 
-- **Rank** of the sealed target in the final posterior (mid-rank for
-  ties). Under the null the decoder's output is independent of the target,
-  so with a uniformly assigned target the rank is exactly uniform on
-  1..N. Aggregate: mean rank against (N + 1) / 2 with an exact or
-  permutation test. Primary metric.
+- **Rank** of the sealed target in the final posterior, with ties broken
+  by a pre-registered, target-independent random order logged before the
+  round. Under the null, with target-independent decoding, aborts and
+  inclusion, the rank is exactly uniform on 1..N. The null test is
+  verified by enumerating every possible target on fixed bit traces.
+  Declaration mismatches stay in the assigned-target analysis. Primary
+  metric: mean rank against (N + 1) / 2.
 - **Information gain**: `log2 P(target) − log2 π(target)`.
 - Every speller hold also contributes to the measurement report under
-  `condition: target`, `channel: explicit`.
+  `condition: target`, `channel: explicit`, `feedback: question`.
 
 ### 10.4 LLM-prior speller (Phase 3)
 
 - Message space: free text, spelled one character at a time over the
   speller alphabet (section 7).
 - Prior: the local LLM's next-character distribution given the committed
-  text (section 12.1), mixed with a uniform floor `epsilon` (default 0.02)
-  so no character is impossible.
+  text (section 12.1), mixed with a uniform floor `epsilon` (default 0.02).
 - Questions repeat per character until the top character's posterior
   passes `commit_threshold` (default 0.95) or `max_questions_per_char`
-  (default 12) is reached; then the top character is committed. Both are
-  plan values.
-- Target: typed by the user into the hold window at round start, sealed in
-  the vault, never sent to the LLM. Each next declaration is checked
-  against the target's next character given what has been committed (with
-  `⌫` expected after a wrong commit).
-- Scoring: per character, rank and information gain of the true next
-  character against the prior's own rank and mass — the baseline is "how
-  well the LLM prior alone would have guessed". Edit distance between
-  committed text and target is reported, not primary. Null: decoy
-  targets drawn from the LLM prior, scored against the same bit record.
+  (default 12); then the top character is committed. Plan values.
+- Target: drawn by a registered assignment mechanism (for example a
+  sealed random pick from a pre-registered list of sentences), committed
+  and sealed, never sent to the LLM. Free user-chosen text is allowed only
+  as a separately labelled, descriptive condition: prior-drawn decoys do
+  not give an exact null for it.
+- Scoring over the whole pre-registered round: per character, rank and
+  information gain of the true next character against the prior's own
+  rank and mass — "how well the LLM prior alone would have guessed".
 
 ## 11. Holistic channel
 
-The user is shown a target (codebook item or letter) and simply holds it in
-mind across the holds, with no HI/LO question and no thought of bits. The
-decoder scores each candidate `c` against the stream with that item's fixed
-pattern (section 7) using the holistic-channel lean from calibration:
+The user is shown a target (codebook item or letter) and simply holds it
+in mind across the holds, with no HI/LO question and no thought of bits.
+The decoder scores each candidate against the stream using its fixed
+pattern (section 7), aligned to bit 0 of every hold and repeated to
+`hold_bits`, with a holistic lean estimated on separate assigned-target
+calibration rounds:
 
 ```text
-score(c) = matches(bits, pattern(c)) · log(q / (1 − q))
+log L(c) = matches(bits, pattern(c)) · log q + mismatches · log(1 − q)
 ```
 
-and ranks candidates. Scoring is identical to the codebook speller: rank,
-information gain, exact uniform null with assigned targets.
+normalised over candidates to give a posterior, then ranked and scored
+exactly as in section 10.3.
 
-The Phase 4 comparison gives explicit and holistic rounds the **same bit
-budget per target** (default 10 holds × 200 bits), randomises channel
-order across rounds, and pre-declares mean target rank as the primary
-metric. This is Schmidt's goal-oriented hypothesis put against the
-explicit bit channel (GOALS.md).
+The Phase 4 comparison matches the codebook, bit budget per target
+(default 10 holds × 200 bits) and feedback across channels, counterbalances
+channel order across rounds, pre-declares missing-round handling and uses
+mean target rank as the primary metric. This is Schmidt's goal-oriented
+hypothesis put against the explicit bit channel (GOALS.md).
 
 ## 12. LLM roles
 
 `llm.py` talks to a local OpenAI-compatible server (llama.cpp server,
 Ollama, LM Studio) with `urllib`. Model name and any model identifier the
-server reports are logged with every call. Core modules never import model
-code; swapping models is config.
+server reports are logged with every call.
 
 ### 12.1 Prior
 
 Completion requests with `max_tokens: 1`, `temperature: 0` and top
 logprobs (`logprobs` on `/v1/completions`, or `n_probs` on llama.cpp's
 native `/completion`). Token probabilities fold into a next-character
-distribution over the speller alphabet; mass on tokens not starting with an
-alphabet character is renormalised away; unseen mass goes to the uniform
-floor. Every prior is logged in full with its request, so decoding replays
-offline without the model. If the endpoint is unreachable, an LLM-prior
-round refuses to start rather than silently falling back to uniform, which
-would change the plan.
+distribution: case-folded, leading whitespace mapped to space, tokens not
+starting with an alphabet character dropped, omitted top-k mass spread
+uniformly, then the `epsilon` floor applied; `⌫` and `■` get fixed
+pre-declared masses. Probabilities are stored and consumed as integers
+in fixed-point units of 1e-9 (renormalised so they sum exactly to 1e9);
+the decoder uses exactly the encoded values the log records, so decoding
+replays offline bit-for-bit. Posteriors are logged the same way. If the endpoint is unreachable, an LLM-prior
+round refuses to start.
 
 ### 12.2 Narrator
 
-Narrates a finished round or session from structured facts: strength
-label, lean and interval, top candidates with masses, chance line, hold
-count. Fixed template prompt on `/v1/chat/completions`, `temperature` 0.7,
-`max_tokens` 120, 30 s timeout, for example:
-
-```text
-You are the interpreter for a random-signal receiver. Transmit briefly.
-Channel strength: none. Per-bit lean: 0.503 (95% CI 0.471-0.535), 40 holds.
-Top candidates: RIVER 0.041, STONE 0.039, LIGHT 0.038 (chance 0.031).
-Rules: state the strength label exactly as given; if strength is none,
-say the signal is indistinguishable from chance; do not invent a message
-the candidates do not support; maximum three sentences.
-```
-
-A validator requires the strength label verbatim and length limits; on
-failure or timeout a deterministic template produces the text, so the
-system works with no model running. The narrator never receives the sealed
-target; target-vs-result comparison is printed by `analysis.py`, not
-narrated. Prompt, completion, model and validator result are logged.
+Narrates a finished round from structured facts: strength label, lean and
+interval, top candidates with masses, chance line, hold count. If the
+strength is `none`, the narrator does not call the LLM; a deterministic
+template says the signal is indistinguishable from chance. Otherwise a
+fixed template prompt (`temperature` 0.7, `max_tokens` 120, 30 s timeout)
+with a validator for the verbatim strength label, length, and no candidate
+names outside the supplied list; on failure or timeout, the template. The
+narrator never receives the sealed target. Prompt, completion, model and
+validator result are logged.
 
 ### 12.3 Feature proposer (Phase 4)
 
-The LLM receives summary statistics from a calibration period (match
-curves over time-in-hold, run lengths and lag autocorrelation by
-condition, mode contrasts) and proposes candidate features in a small DSL
-defined by `features.py`, for example:
-
-```text
-match_rate(window=[0, 50])        # first 50 bits of the hold
-match_rate(window=[150, 200])
-runs_excess(min_len=4)
-autocorr(lag=1, signed_by=declared)
-mode_contrast(a="picture", b="push")
-```
-
-The DSL is a fixed set of parameterised functions, not code. Every
-proposal, including rejected ones, is logged. A **freeze** writes the
-accepted feature set and its evaluation plan to `data/features/` with a
-hash; it is evaluated exactly once on held-out sessions dated after the
-freeze, with Bonferroni correction across the frozen set. A feature that
-passes may join the channel model for later speller plans. The LLM
-proposes; only held-out data decides.
+The LLM receives summary statistics from a calibration period and proposes
+features in a small fixed DSL (`features.py`), for example
+`match_rate(window=[0, 50])`, `runs_excess(min_len=4)`,
+`autocorr(lag=1)`, `mode_contrast(a="picture", b="push")`. Every proposal
+and every feature family tried is logged. A **freeze** writes the accepted
+set, the held-out session rule (sessions created after the freeze) and the
+evaluation plan with a hash; it is evaluated once with Bonferroni
+correction. A promoted decoder feature must compute each candidate's
+likelihood from public inputs only. The LLM proposes; only held-out data
+decides.
 
 ### 12.4 Fine-tuning
 
-Out of scope until held-out decoding beats chance. Training on unvalidated
-sessions teaches a model the user's pareidolia, not their method.
+Out of scope until held-out decoding beats chance.
 
 ## 13. Blindness boundary
 
-The vault (`data/vault/<session-id>.jsonl`, hash-chained like every log)
-holds declarations, sealed targets, expected sides, declaration errors and
-all scores (`matches`, `match_rate`). The session log holds plans, bits,
-timing, questions, posteriors and declaration stubs carrying only hashes.
-Bits plus a match count would reveal the declaration, which is why scores
-live in the vault. `store.py` hands out vault readers only to `engine`,
-`channel` and `analysis`.
+The vault holds commitment openings (assignments, sealed targets, nonces),
+declarations and scores. The public log holds plans, commitments, bits,
+timing, questions and posteriors. Bits plus a match count would reveal the
+declaration, which is why scores live in the vault. `store.py` hands out
+vault readers only to `engine`, `channel` and `analysis`.
 
-Enforced by:
-
-- the import-rule test (section 4);
-- a metamorphic test: for a fixed bit record and prior, changing every
-  declaration and target in the vault leaves every speller and holistic
-  posterior byte-identical;
-- the exact-null test (section 16).
+Enforced by the import-rule test, a metamorphic test (changing every
+declaration and target in the vault leaves the decoder's actual inputs and
+outputs byte-identical), and the exact-null test. This is enforced
+blindness for trusted code; claims against untrusted code would need
+OS-level vault isolation.
 
 ## 14. Storage format
 
-One JSON object per line, UTF-8, append-only. Every record carries `seq`,
-`prev_hash` and `hash` (SHA-256 of the canonical JSON without `hash`,
-chained to the previous record); `antenna verify-log` detects edits,
-deletions and reordering. Files are locked against concurrent append.
+One JSON object per line, canonical encoding and hash chain per section
+21.6. Records contain only strings, integers, booleans, null, lists and
+objects: no floats. Rates are computed in analysis, never stored.
 
-Session log `data/sessions/<session-id>.jsonl`: one `plan` record, then per
-hold a `declaration` stub and a `hold` or `aborted` record; speller
-sessions add `question`, `posterior` and `round_end` records. Vault
-`data/vault/<session-id>.jsonl`: `declaration`, `target`, `score` records.
+- Public log: `data/sessions/<session-id>.jsonl`.
+- Vault: `data/vault/<session-id>.jsonl`.
+- Checkpoints: `data/checkpoints.jsonl`, a chain of per-session heads of
+  both files, written after `plan new`, every sitting end and every peek,
+  so suffix truncation is detectable (section 21.6).
 
-Example Phase 0 records:
-
-```json
-{"type":"hold","session":"2026-12-09-a","hold":7,"condition":"target",
- "channel":"explicit","mental_mode":null,"feedback":"delayed",
- "question":null,"declaration_hash":"…",
- "source":"os_entropy","generation":"csprng_on_demand",
- "bits":"0110001011…","n_bits":200,"bit_times_ms":[0,50,100,…],
- "declared_at":"2026-12-09T15:04:01Z","hold_started_at":"2026-12-09T15:04:02Z",
- "hold_ended_at":"2026-12-09T15:04:12Z","hold_duration_ms":10048,
- "bits_per_second":20,"input":"mouse","generated_at":"2026-12-09T15:04:12Z",
- "revealed_at":"2026-12-09T15:04:13Z","seq":15,"prev_hash":"…","hash":"…"}
-
-{"type":"score","session":"2026-12-09-a","hold":7,"declared_bit":1,
- "matches":104,"match_rate":0.52,"seq":8,"prev_hash":"…","hash":"…"}
-```
-
-Raw bits are stored in full, forever: retroactive scoring, signatures and
-LLM decoding are only testable if the raw record survives. SQLite may come
-later as a derived index; it is never the source of truth.
+Raw bits are stored in full, forever. SQLite may come later as a derived
+index; it is never the source of truth. Record types for Phase 0 are
+listed in section 21.7.
 
 ## 15. Configuration and CLI
 
 `config.toml` via `tomllib`, validated at startup with clear errors. All
-values have defaults; a missing file means all defaults. Plans copy every
-value they depend on, so config edits never change a running or past
-session.
+values have defaults; a missing file means all defaults. `plan new` copies
+every value the session depends on into the plan record, so config edits
+never change an existing session.
 
 ```toml
 [source]
@@ -523,184 +499,539 @@ kind = "os_entropy"
 [hold]
 hold_bits = 200
 bits_per_second = 20       # 200 bits ≈ 10 s hold
-feedback = "delayed"       # delayed | none (measurement)
+max_lateness_ms = 40       # per-sample timing tolerance
+release_settle_ms = 30     # wait for an X11 auto-repeat KeyPress
+input_modes = ["mouse", "space"]
+
+[plan]
+target_hi = 50
+target_lo = 50
+baseline = 20
+feedback = "none"          # none | delayed
 
 [channel]
 prior_alpha = 100
 prior_beta = 100
 
-[speller]
+[speller]                  # Phase 2+
 codebook = "codebooks/words32.txt"
 questions_per_round = 10
 commit_threshold = 0.95
 max_questions_per_char = 12
 prior_epsilon = 0.02
 
-[llm]
+[llm]                      # Phase 3+
 base_url = "http://127.0.0.1:8080"
 model = "local"
-temperature = 0.7          # narrator only; prior requests use 0
+temperature = 0.7
 timeout_seconds = 30
 top_logprobs = 20
 ```
 
-A non-loopback `base_url` prints a warning that prompts will leave the
-machine. It does not block; it makes the choice explicit.
+Commands across v1 (Phase 0 subset in section 21.1):
 
 ```text
-antenna doctor                    # Python, config, data dir, LLM endpoint
-antenna plan new                  # interactive pre-registration
-antenna session run <plan>        # measurement holds in the hold window
-antenna calibrate --until DATE    # fit + freeze a channel model
-antenna spell <plan>              # codebook / LLM-prior / holistic rounds
-antenna analyze [session...]      # measurement + speller reports
-antenna analyze --held-out-from DATE
-antenna features propose|freeze|evaluate
-antenna verify-log <file>         # hash chain and record order
-antenna export <session> --csv    # flat table for external statistics
+antenna doctor
+antenna plan new
+antenna session run <session-id>
+antenna analyze [session-id...] [--peek]
+antenna analyze --held-out-from DATE        # Phase 1
+antenna calibrate --until DATE
+antenna spell <plan>                        # Phase 2+
+antenna features propose|freeze|evaluate    # Phase 4
+antenna verify-log [session-id...]
+antenna recover <session-id> | --checkpoints
+antenna export <session-id> --csv           # Phase 1
 ```
 
-Exit codes: 0 success, 2 usage/config error, 3 log verification failure,
-4 LLM endpoint unreachable (for `doctor`, and for `spell` with an
-LLM-prior plan; elsewhere the template narrator takes over). Setup and
-analysis are plain `input()`/`print()`; the hold window is the only
-graphical piece.
-
-`analyze` reports, per condition, channel and mode: completed and aborted
-holds, bits, match rate with 95% interval, strength label and sign,
-baseline drift, sham performance, the chance line, and the minimum
-detectable lean for the data in hand. Speller sections show the target-rank
-distribution and information gain beside their null distribution.
-Underpowered comparisons are labelled as such instead of printing a bare
-p-value.
+Exit codes: 0 success, 2 usage/config/lock-busy error, 3 log verification
+failure, 4 LLM endpoint unreachable (Phase 3+).
 
 ## 16. Testing
 
-- **Unit**: packing golden vectors (including 5-bit alphabet edges),
-  scoring arithmetic against hand-computed cases, Beta updates, strength
-  label boundaries including sign, partition balance, posterior updates
-  for q > 0.5, q = 0.5 (no movement) and q < 0.5 (inversion).
-- **Engine**: fake clock + `DeterministicSource` + simulated `HoldInput`
-  prove the declaration is captured before sampling, no bits before press
-  or after release, a full hold yields exactly `hold_bits`, early release
-  and focus loss abort with partial bits logged and excluded, auto-repeat
-  does not restart a hold, holding past completion does not start the
-  next, and sham feedback never exposes real bits.
-- **Store**: chains verify; one flipped byte fails; concurrent append is
-  refused; the session log never contains a declared bit or score.
-- **Blindness**: import-rule test and metamorphic vault test (section 13).
-- **Exact null**: 10,000 simulated codebook rounds with
-  `DeterministicSource` and random assigned targets give target ranks
-  consistent with uniform (chi-square), for q̂ above, at and below 0.5.
-- **Positive control**: `SimulatedSenderSource(q=0.6)` drives the codebook
-  speller to the target far above chance; `q=0.52` shows the expected
-  modest rank shift (section 17). The pipeline must be able to see a signal
-  before we trust it to report none.
-- **LLM**: mock HTTP server for logprob folding, narrator validator,
-  timeout fallback, and refusal to start LLM-prior rounds offline.
-- **Sanity**: 1e6 OS-entropy bits fall within expected bounds (this tests
-  unpacking, not the entropy source, and says so).
-- **Cross-platform**: CI on Windows, macOS and Linux; `pathlib` only; no
-  POSIX-only calls outside guarded code.
+Phase 0 tests are listed in section 21.10. Later phases add:
+
+- partition balance and posterior updates for q above, at and below 0.5;
+- blindness: import rules and the metamorphic vault test;
+- exact null: target rank enumerated over all targets on fixed bit traces,
+  plus 10,000 simulated rounds consistent with uniform;
+- positive control: `SimulatedSenderSource(q=0.6)` finds the target far
+  above chance, and `q=0.52` shows the expected modest shift;
+- LLM: mock HTTP server for logprob folding, narrator validator, the
+  `none` template path, timeout fallback, refusal to start offline.
+
+CI runs on Windows, macOS and Linux; paths via `pathlib` only.
 
 ## 17. Power and channel capacity
 
 Detecting a lean δ = |q − 0.5| at two-sided α = 0.05 with 80% power needs
-about 1.96 / δ² bits. One 200-bit hold read as a single binary answer
-(majority, ties split) and the channel's capacity give the speller view:
+about `(1.96 + 0.842)² / (4δ²) ≈ 1.96 / δ²` bits (normal approximation,
+IID bits). Read as a speller answer, one 200-bit hold repeats a single
+input, so its information is `I(answer; ones count)`, not 200 uses of the
+bit channel:
 
-| Lean δ | Bits to detect | 200-bit holds | One hold answers right | Capacity per hold |
-| ---: | ---: | ---: | ---: | ---: |
-| 0.02 (Schmidt-scale) | ~4,900 | ~25 | ~71% | ~0.23 bits |
-| 0.01 | ~19,600 | ~98 | ~61% | ~0.058 bits |
-| 0.001 | ~1.96 M | ~9,800 | ~51% | ~0.0006 bits |
-| 0.0001 (PEAR-scale) | ~196 M | not solo | ~50% | ~6e-6 bits |
+| Lean δ | Bits to detect | 200-bit holds | Majority correct | Bits/hold (majority) | Bits/hold (count) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.02 (Schmidt-scale) | ~4,900 | ~25 | 71.4% | 0.137 | 0.200 |
+| 0.01 | ~19,600 | ~98 | 61.1% | 0.036 | 0.056 |
+| 0.001 | ~1.96 M | ~9,800 | 51.1% | 0.00037 | 0.00058 |
+| 0.0001 (PEAR-scale) | ~196 M | ~980,000 | 50.1% | 3.7e-6 | 5.8e-6 |
 
-Capacity of a binary symmetric channel at small δ is about 2δ²/ln 2 bits
-per bit. At δ = 0.02 and 20 bits/s that is about 0.023 bits/s: a 5-bit
-codebook target needs at least ~22 holds to identify with confidence, so
-the default 10 questions are expected to shift rank, not nail the target;
-free English at ~1.5 bits per character under a strong LLM prior runs at
-roughly one character per minute. At PEAR scale nothing converges, and
-reports say so. `analyze` prints the detectable δ and, for speller plans,
-the expected rank shift at the cited calibrated q.
+At δ = 0.02 and 20 bits/s the count-based rate is about 0.020 bits/s: a
+5-bit codebook target is about 25 holds of information, so the default
+10 questions are expected to shift rank, not identify the target; free
+English at ~1.5 bits per character under a strong LLM prior is about 75 s
+per character. At PEAR scale nothing converges, and reports say so.
+
+Phase 0's default 100 target holds (20,000 bits) give a minimum
+detectable lean of about `1.401 / √20000 ≈ 0.0099`.
 
 ## 18. Build phases and acceptance criteria
 
 | Phase | Build | Done when |
 | ---: | --- | --- |
-| 0 | Measurement: HI/LO/baseline holds, OS entropy, hold window, vault + hash-chained logs, `analyze`, `calibrate`, `verify-log` | 100 completed holds logged cleanly; chains verify; aborts recorded and excluded; channel file written |
-| 1 | Calibration: mental modes, sham feedback, `plan new`, held-out fits, signed lean, CSV export | Mode-comparison and held-out q report from real sessions |
+| 0 | Section 21: measurement sessions, OS entropy, hold window, vault + chained logs + checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`, `verify-log`, `recover` | Section 21 tests green; 100 completed holds logged across sessions; chains and checkpoints verify; aborts recorded and excluded; channel file written |
+| 1 | Calibration: mental modes, sham feedback, held-out fits, shrinkage, CSV export | Mode-comparison and held-out q report from real sessions |
 | 2 | Codebook speller with assigned targets; blindness, exact-null and positive-control tests | Target-rank report vs exact null from real sessions |
-| 3 | LLM-prior speller (free text); narrator with template fallback | Per-character gain over the LLM prior reported; audited prompt/prior/completion log |
+| 3 | LLM-prior speller; narrator with template fallback | Per-character gain over the LLM prior; audited prompt/prior/completion log |
 | 4 | Holistic channel; explicit-vs-holistic comparison; feature proposer with freeze | Pre-registered channel comparison and one frozen held-out feature evaluation |
 
 Each phase ships only when its tests pass on all three platforms. If the
-first hundred holds are tedious or the logging is annoying, fix that
-before climbing.
+first hundred holds are tedious, fix hold length and UI before climbing.
 
 ## 19. Risks and failure modes
 
-- **Declaration leakage**: the decoder learns what the user declared and
-  the speller becomes a keyboard. Mitigated by the vault boundary, scores
-  kept in the vault, import test and metamorphic test.
+- **Declaration leakage**: the decoder learns what the user declared.
+  Mitigated by the vault, nonce commitments, scores kept in the vault,
+  import and metamorphic tests.
 - **Confabulation**: the LLM narrates noise convincingly. Mitigated by
-  decoder-first design, verbatim strength label, validator, no target in
-  narrator input, audit log.
-- **Forking paths**: the feature proposer finds patterns in noise.
-  Mitigated by DSL-only proposals, logged rejections, freeze files, a
-  single held-out evaluation and multiple-comparison correction.
-- **Self-deception**: peeking, re-running bad sessions, tuning thresholds.
-  Mitigated by pre-registered plans, hash chains, aborted-hold records and
-  frozen channel models.
-- **Prior dominance**: in free text the LLM guesses the message without
-  any signal. Mitigated by scoring gain over the prior, not committed
-  text.
-- **Feedback steering**: questions reveal the posterior between holds.
-  Logged as `feedback: question`; holds themselves never show scores.
-- **Source confusion**: OS entropy is pseudorandom; every record names its
+  decoder-first design, deterministic `none` narration, validator, no
+  target in narrator input, audit log.
+- **Optional stopping and selective inclusion**: restarting after a bad
+  run, peeking, dropping sessions. Mitigated by fixed slot schedules,
+  aborts consuming slots, peeks recorded as audit records, incomplete
+  sessions reported, `feedback: none` by default, and exploratory labels
+  on anything not pre-registered.
+- **Source bias and dependence**: mitigated by random HI/LO assignment
+  and a within-session, hold-level permutation test as primary metric.
+- **Forking paths**: mitigated by DSL-only proposals, logged families,
+  freeze files, one held-out evaluation, multiple-comparison correction.
+- **Prior dominance**: mitigated by scoring gain over the prior.
+- **Timing and input artefacts**: mitigated by absolute-deadline sampling,
+  logged actual offsets, timing aborts, X11 auto-repeat coalescing.
+- **Source confusion**: the plan and every hold and abort record name the
   source and generation mode.
 - **Underpowered conclusions**: reports print detectable effect sizes and
   hold counts behind every number.
 
 ## 20. Open decisions
 
-1. Hold length: 200 bits / 10 s vs shorter holds for spelling. Decide after
-   Phase 0 use; plans make it explicit either way.
-2. Prior strength `Beta(100, 100)`: keep, or weaken once personal data
-   exists. Logged per fit.
+1. Hold length: 200 bits / 10 s vs shorter holds for spelling.
+2. Prior strength `Beta(100, 100)`, and shrinkage across keys (Phase 1).
 3. Point q̂ vs integrating over the Beta posterior in speller updates.
-4. Codebook contents and size, and whether holistic patterns should be
-   maximally separated codes rather than arbitrary.
-5. Phase 3 granularity: characters (simple) vs tokens or words (faster,
-   harder to score).
-6. Whether user-chosen codebook targets are allowed as a separate,
-   labelled condition.
-7. Stay with terminal plus hold window, or add a small stdlib-served web
-   UI later.
+4. Codebook contents and size; separated codes for holistic patterns.
+5. Phase 3 granularity: characters vs tokens or words.
+6. Pre-registered batches for confirmatory pooling (Phase 1), and whether
+   `delayed` feedback can ever be confirmatory there.
+7. Stay with terminal plus hold window, or add a stdlib-served web UI.
 
-## 21. First implementation step (Phase 0)
+## 21. Phase 0 implementation contract
 
-Scaffold the package; implement `OsEntropySource`, 1-bit `encoding`,
-`store` with hash chain, vault and file lock, the hold `engine` driven by
-`ui_hold.py`, `analyze` match-rate reporting, `calibrate` writing a frozen
-channel file, and `verify-log`. Use the record schema of section 14 from
-day one (`question: null`, `channel: "explicit"`), so measurement data
-flows straight into later calibration and the speller. Hold to send,
-release to abort, 100 completed holds.
+### 21.1 Commands
+
+- `antenna doctor [--entropy-check]`: checks Python ≥ 3.12, that `tkinter`
+  imports and a Tk root can be created (display available), the Tk
+  windowing system (`x11`, `win32`, `aqua`), that the data dir is writable
+  and the lock is free. Prints each check; exit 0 if all pass, else 2.
+  `--entropy-check` adds an informational OS-entropy balance check (1e6
+  bits) that never affects the exit code.
+- `antenna plan new [--hi N] [--lo N] [--baseline N] [--feedback
+  none|delayed] [--hold-bits N] [--rate N]`: creates a session (section
+  21.3). Defaults from config (50/50/20, `none`); counts may be unequal.
+  Prints the session id (`YYYYMMDD-HHMMSS-xxxx`, UTC, 4 random hex).
+- `antenna session run <session-id>`: runs additive recovery (section
+  21.6), then one sitting from the next unattempted slot. Opens the hold
+  window.
+- `antenna recover <session-id>` / `antenna recover --checkpoints`:
+  additive recovery plus torn-tail repair (section 21.6).
+- `antenna analyze [session-id...] [--peek]`: section 21.8. With no ids,
+  all sessions.
+- `antenna calibrate --until YYYY-MM-DD`: section 21.8.
+- `antenna verify-log [session-id...]`: section 21.6. With no ids, all.
+  Exit 3 on any failure.
+
+`--data-dir PATH` is accepted by every command (default `./data`).
+
+Config bounds (validated, exit 2 otherwise; all of these are integers):
+`hold_bits` 1-10,000; `bits_per_second` 1-500; `target_hi`, `target_lo`, `baseline` 0-10,000
+with `target_hi + target_lo + baseline ≥ 1`; `max_lateness_ms` 1 to
+`floor(1000 / bits_per_second) − 1`; `release_settle_ms` 1-200; prior
+parameters positive integers.
+
+### 21.2 Sessions, sittings and slots
+
+- The plan fixes the total slot count and the shuffled order. Stopping
+  rule: the session is complete when every slot has a terminal record.
+- A sitting starts with a `sitting_start` record and processes slots in
+  order. Between slots the window offers "Next" and "Stop for now".
+- Each slot gets exactly one terminal record: `hold` (completed) or
+  `aborted`. An abort consumes the slot; there are no retries. Aborted
+  slots may contain fewer than `hold_bits` bits, including zero.
+- Closing the window or choosing stop writes `sitting_end` with reason.
+  Closing while armed or holding first writes `aborted` for that slot.
+- After the last slot's terminal record: `sitting_end` with reason
+  `session_complete`, then `session_end` with counts.
+- `session run` on a complete session prints a message and exits 0.
+
+### 21.3 Assignment and commitment
+
+`plan new`, under the lock: generate the session id and fail if either
+file already exists; build the slot list (`target_hi` × HI, `target_lo` ×
+LO, `baseline` × baseline) and shuffle it with `random.SystemRandom`;
+write the vault `assignment` = `{nonce: 32 random bytes hex, slots:
+[{slot, condition, declared_bit}, …]}`; then the public `plan`, carrying
+`assignment_commitment = sha256(canonical({"nonce": …, "slots": …}))`;
+then a checkpoint. Per-slot conditions are not listed publicly in advance.
+The `shown` record reveals only `condition` (`target` or `baseline`) for
+that slot, never the bit. `verify-log` recomputes the commitment.
+
+A vault file without a public log (crash inside `plan new`) is an orphan:
+`verify-log` reports it as a warning, and it is never analysed.
+
+### 21.4 Sampling schedule and timing
+
+- Time source: `time.monotonic_ns()`; UTC timestamps from
+  `datetime.now(timezone.utc)`, ISO 8601 with milliseconds and `Z`.
+- On an accepted press at monotonic `t0`, bit `i` (0-based) has deadline
+  `t0 + (i · 1_000_000_000) // bits_per_second` ns. Bit 0 is read
+  immediately in the press handler.
+- The window schedules an `after()` callback for the next deadline,
+  rounded up to whole milliseconds. On each callback, if the hold is
+  active and no release is pending, read exactly one bit and record the
+  actual offset `(t_i − t0) // 1000` in microseconds (`offsets_us`).
+- No catch-up: if a read happens more than `max_lateness_ms` after its
+  deadline, that bit is kept in the record and the slot aborts with reason
+  `timing` (so a timing abort can hold up to `hold_bits` bits, including a
+  late final read). Since `max_lateness_ms`
+  is shorter than the period, a callback that finds more than one deadline
+  elapsed always aborts.
+- Callbacks carry a hold token; callbacks from a finished hold are
+  ignored.
+- **No reads while a release is pending** (section 21.5). If the pending
+  release turns out to be auto-repeat, sampling resumes and the deferred
+  read is subject to the lateness rule; if it is a real release, the slot
+  aborts with the bits read before it.
+- **Completion**: the hold completes at the instant bit `hold_bits − 1` is
+  read on time (within `max_lateness_ms`). That read can only happen with no pending release, so any accepted release
+  of the owning input (section 21.5), focus loss or close processed by the
+  event loop before that read aborts,
+  and any processed after it is ignored for this slot. Event-loop order is
+  the precedence rule.
+- After completion or abort, the next slot is armed only after the user
+  clicks "Next", and its hold needs a fresh press (section 21.5).
+- No file I/O between press and completion. Tk runs on the main thread; no
+  threads in Phase 0.
+
+### 21.5 Input
+
+- **Mouse (all platforms)**: `<ButtonPress-1>` on the hold button presses;
+  `<ButtonRelease-1>` releases (Tk's implicit grab delivers it even when
+  the pointer is dragged off the button). Mouse release is accepted
+  immediately.
+- **Space**: `<KeyPress-space>` presses, `<KeyRelease-space>` releases; a
+  KeyPress while held and not pending is ignored (Windows/macOS
+  auto-repeat). A KeyRelease makes the release **pending** and records its
+  X event time (`event.time`, ms). If a KeyPress-space with the **same**
+  `event.time` arrives within `release_settle_ms` (default 30), the pair is
+  X11 auto-repeat and is discarded. Otherwise, when the settle timer fires
+  or a press with a different time arrives, the release is accepted and
+  the slot aborts. A genuine quick repress therefore aborts, as it should.
+  Equal X timestamps are a heuristic: a human release and repress within
+  the same millisecond would be coalesced, and some X servers or Tk builds
+  may not pair repeats this way. Where the manual checklist shows the
+  heuristic failing, that platform uses mouse only.
+- **Fresh press required.** The engine tracks whether Space is down
+  (press seen without a matching accepted release). A hold can start only
+  from a press that arrives while the slot is ARMED and the input is not
+  already down; repeat presses from a key held since the previous slot are
+  ignored. After a focus loss the Space state is treated as down until a
+  release is seen, so Space must be released (or pressed and released)
+  once before it can start the next hold. Mouse holds start only from a
+  `ButtonPress-1` on the hold button while ARMED.
+- `input_modes` in the plan settings lists the enabled inputs (default
+  `["mouse", "space"]`). If the manual checklist (21.10) fails for Space on
+  a platform, Space is disabled there by config.
+- The first input that starts a hold owns it; the other input is ignored
+  until the hold ends. The owning input is logged.
+- `<FocusOut>` on the toplevel during ARMED or SAMPLING aborts with
+  `focus_lost`; window close aborts with `window_closed`.
+- During a hold the window shows only a progress bar (bits remaining) and
+  "holding"; never bit values or counts.
+
+### 21.6 Canonical JSON, hashing, verification, recovery, locking
+
+- `canonical(obj) = json.dumps(obj, sort_keys=True, separators=(",",
+  ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")`. Records
+  must not contain floats (checked on write).
+- Every record has `v: 1`, `type`, `session`, `seq` (0-based, +1 per
+  line), `prev_hash` (64 `"0"` for `seq` 0), `at`, and `hash =
+  sha256(canonical(record without "hash"))` hex. The stored line is
+  `canonical(record) + b"\n"`.
+- **Write order** for a completed hold: public `hold` (fsync), then vault
+  `score` (fsync), then `reveal` if any. For `plan new`: vault
+  `assignment`, public `plan`, checkpoint. Every write is `flush()` +
+  `os.fsync()` before the next state.
+- **Checkpoints**: `data/checkpoints.jsonl` is itself a chained log (its
+  `session` field is `"*"`) of records `{type: "checkpoint", target_session,
+  public: {seq, hash}, vault: {seq, hash}}`, appended after `plan new`,
+  after every `sitting_end`, and after every `peek`. The latest checkpoint for a session must
+  match the records at those seqs in both files; the files may extend
+  beyond it.
+- **verify-log** fails (exit 3) on: a line not byte-identical to the
+  canonical re-encoding of its parse; duplicate keys; a torn tail (missing
+  final newline); seq gaps; prev-hash or hash mismatch; a checkpoint not
+  matching; a commitment that does not open; slot lifecycle violations
+  (slots out of order, a terminal record without `shown`, two terminal
+  records for one slot); a `hold` with `n_bits != hold_bits`, `len(bits)`
+  or `len(offsets_us) != n_bits`, or non-increasing offsets; a vault
+  `score` whose contents differ from recomputation from public bits and
+  the opened assignment; a `session_end` that disagrees with the slot
+  records. It reports, without failing, conditions that additive recovery
+  repairs: a `hold` with no `score` yet, a `shown` with no terminal record,
+  an open sitting, a complete session without `session_end`, a missing
+  checkpoint after `plan new`, any `sitting_end` or any `peek`, and a
+  quarantine file without its `recovered` record.  `analyze` and `calibrate` treat sessions needing
+  recovery as ineligible and say so.
+- **Additive recovery** (idempotent, under the lock, run by `session run`
+  and `recover` after integrity checks pass): (1) for each public `hold`
+  without a vault `score`, append the score recomputed from bits and
+  assignment with `recovered: true`; (2) for each `shown` without a
+  terminal record, append `aborted` with reason `crash`; (3) close an open
+  sitting with `sitting_end` reason `crash`; (4) if all slots are terminal
+  and `session_end` is missing, append it; (5) append a checkpoint if the
+  latest one is behind. Each step checks before writing, so re-running is a
+  no-op.
+- **Torn tails** fail closed: `session run`, `analyze` and `calibrate`
+  refuse the session.
+  - `antenna recover --checkpoints` repairs `data/checkpoints.jsonl` only
+    when the bytes after the last newline, with `\n` appended, form a
+    canonical record that chains correctly (only the newline was lost); it
+    appends the `\n`. Any other torn tail in the checkpoint log has no
+    independent anchor, so it fails closed (exit 3, nothing changed) and
+    needs manual inspection.
+  - `antenna recover <session-id>` first requires the checkpoint log to be
+    intact (no torn tail, chain valid); otherwise it exits 3 without
+    writing. It then plans the repair of **both** session files before
+    writing either: for each file, (1) if only the final newline was lost,
+    append it; (2) otherwise the retained prefix (up to the last newline)
+    must still contain every record covered by that session's latest
+    checkpoint, else exit 3 with nothing changed; (3) if both files pass,
+    for each genuinely torn tail: write and fsync
+    `data/quarantine/<file>.<utc>.torn`, truncate to the retained prefix,
+    then append a `recovered` record `{torn_bytes, torn_sha256}` to that
+    same file, so the repair is audited in the chain it touched. If
+    recovery is interrupted after truncating, the quarantine file without
+    a matching `recovered` record makes the session need recovery, and
+    additive recovery appends the missing `recovered` record from it. Additive
+    recovery runs afterwards.
+- The threat model is accidental damage and honest self-auditing; an
+  unkeyed chain can be rewritten wholesale by someone with file access.
+- **Locking**: a sidecar `data/.lock`, opened once per process and held for
+  the whole command, non-blocking: `fcntl.flock(LOCK_EX | LOCK_NB)` on
+  POSIX, `msvcrt.locking(LK_NBLCK, 1)` at byte 0 on Windows. Busy → exit 2
+  "another antenna process is using the data dir". Every command that
+  reads or writes the data dir takes it.
+
+### 21.7 Record types
+
+Common fields on every record: `v`, `type`, `session`, `seq`,
+`prev_hash`, `hash`, `at` (UTC ISO). Public log:
+
+| type | fields |
+| --- | --- |
+| `plan` | `app_version`, `settings` {`hold_bits`, `bits_per_second`, `max_lateness_ms`, `release_settle_ms`, `input_modes`, `feedback`, `source`, `generation`, `channel`: `"explicit"`, `mental_mode`: null}, `slots` {`total`, `target_hi`, `target_lo`, `baseline`}, `assignment_commitment`, `primary_metric`: `"hi_lo_separation_within_session_permutation"`, `stopping_rule`: `"all_slots_attempted"`, `prior` {`alpha`, `beta`} |
+| `sitting_start` | `sitting` (int, from 1), `next_slot` |
+| `shown` | `slot`, `condition` (`target` or `baseline`) |
+| `hold` | `slot`, `input` (`mouse`/`space`), `started_at`, `ended_at`, `n_bits`, `bits`, `offsets_us`, `max_lateness_us`, `source`, `generation` |
+| `aborted` | `slot`, `reason` (`release`, `focus_lost`, `window_closed`, `timing`, `crash`), `input` or null, `started_at` or null, `n_bits` (0 to `hold_bits`), `bits`, `offsets_us`, `source`, `generation` (copied from the plan) |
+| `reveal` | `slot` (delayed feedback only, written after the result is displayed) |
+| `peek` | `slots_attempted`, `command` |
+| `sitting_end` | `sitting`, `reason` (`user_stop`, `window_closed`, `session_complete`, `crash`) |
+| `session_end` | `completed`, `aborted`, `aborted_by_reason` {reason: count} |
+| `recovered` | `torn_bytes`, `torn_sha256` |
+
+Vault:
+
+| type | fields |
+| --- | --- |
+| `assignment` | `nonce`, `slots` [{`slot`, `condition`, `declared_bit`}] |
+| `score` | `slot`, `declared_bit` (0/1/null), `n_bits`, `ones`, `matches` (null for baseline), `recovered` (bool) |
+| `recovered` | `torn_bytes`, `torn_sha256` |
+
+Checkpoint log (`data/checkpoints.jsonl`, `session: "*"`): `checkpoint`
+{`target_session`, `public` {`seq`, `hash`}, `vault` {`seq`, `hash`}} and
+`recovered` {`torn_bytes`, `torn_sha256`} (reserved; Phase 0 never
+truncates the checkpoint log).
+
+### 21.8 Analysis and calibration contract
+
+Eligibility: only sessions that pass `verify-log` and need no recovery;
+only completed `hold` records are scored; aborted slots are counted.
+Reports print raw counts and denominators beside every rate and `n/a` for
+empty groups.
+
+**Labels.** A per-session result is **confirmatory** only if the session
+is complete, its feedback was `none`, and it has no `peek` and no
+`recovered` (truncation repair) records in either file.
+Everything else — incomplete sessions viewed with `--peek`, `delayed`
+feedback, and pooling across sessions chosen after the fact — is labelled
+**exploratory**. Confirmatory pooling across sessions needs a
+pre-registered batch, which is a Phase 1 feature.
+
+`analyze` on an **incomplete** session prints progress only (slots
+attempted, completed, aborted by reason) unless `--peek` is given, in
+which case a `peek` record is appended to that session's log, fsynced, and
+covered by a new checkpoint **before** any outcome is displayed, so a
+later truncation repair cannot remove it. Peek
+counts appear in every later report of that session.
+
+Per session:
+
+1. **Primary — HI−LO separation.** `d = mean(ones/n over completed HI
+   holds) − mean(ones/n over completed LO holds)`. Two-sided permutation
+   p-value from 20,000 relabellings of that session's completed target
+   holds, preserving its completed HI and LO counts; RNG
+   `random.Random(int(sha256(session_id)[:16], 16))`; `p = (1 + #{|d*| ≥
+   |d|}) / 20001`. Requires at least 2 completed HI and 2 completed LO
+   holds, else `n/a`. The test is of the sharp null that every completed
+   hold's bits would have been identical under the other label, and it
+   assumes that which slots complete does not depend on the label;
+   aborts by assigned arm are printed next to it so that assumption can
+   be judged.
+2. **Ones fraction per condition** (HI, LO, baseline): counts and
+   equal-tailed 95% Jeffreys interval (Beta(0.5, 0.5) prior).
+3. **Lean (secondary, model-based, assumes IID bits)**: matches over
+   completed target holds, posterior `Beta(alpha + m, beta + n − m)` using
+   that plan's prior; mean, equal-tailed 95% interval, strength label and
+   sign (section 9).
+4. **Minimum detectable lean** (IID approximation): `1.401 / √(target
+   bits)`, `n/a` at zero bits.
+5. **Aborts**: by reason and by assigned arm (HI, LO, baseline), timing
+   aborts, peeks, feedback setting.
+
+Pooled (exploratory, sessions given on the command line or all eligible;
+incomplete sessions contribute only with `--peek`, which records a `peek`
+in each):
+
+- **Stratified separation**: `D = Σ w_s d_s / Σ w_s` over sessions with at
+  least one completed HI and one completed LO hold, `w_s = h_s l_s /
+  (h_s + l_s)` (completed HI and LO counts). Permutation: relabel within
+  each session independently (preserving its counts), 20,000 draws, RNG
+  seeded from sha256 of the sorted, comma-joined session ids. Labels are
+  never exchanged across sessions. If no session has both a completed HI
+  and a completed LO hold, `D` and its p-value are `n/a`.
+- Every report states: a separation means the completed holds' bits
+  differed by assigned arm; reading it as an effect on the bits alone
+  assumes acquisition and completion did not depend on the arm, which the
+  abort-by-arm table lets the reader check.
+- **Lean**: summed per condition key `explicit|-|<feedback>|<source>` and
+  only across sessions with the same prior; otherwise shown per prior.
+
+`stats.py` computes Beta quantiles by bisection on the regularized
+incomplete beta function (continued fraction, Lentz's method, with
+`math.lgamma`), to 1e-10, tested against closed forms (Beta(1,1),
+Beta(2,1), Beta(1,2)) and symmetric cases.
+
+`calibrate --until YYYY-MM-DD`: cutoff is UTC midnight starting that date,
+exclusive; eligible sessions are complete, verified, need no recovery,
+have `session_end.at` before the cutoff, and share the configured prior
+(others are listed as skipped). Key `explicit|-|<feedback>|<source>`;
+each key is fitted independently. No eligible sessions, or zero completed
+target holds, → exit 2. Output `data/channel/channel-<hash12>.json`
+containing canonical JSON of `{v: 1, created_at, cutoff, prior, keys:
+{key: {alpha, beta, holds, bits}}, inputs: [{session, public_head,
+vault_head}] sorted by session}`, where `hash12` is the first 12 hex of
+its sha256. Derived values (mean, interval, label) are printed, not
+stored, so the file stays float-free.
+
+### 21.9 Hold window layout
+
+A `tkinter` window, about 480 × 360: instruction at the top in large text
+("HI — push the stream up", "LO — push the stream down", "BASELINE — hold,
+don't send"), the hold button in the centre ("Press and hold to send";
+mouse or space), a progress bar below, a status line ("slot 7 of 120").
+Between slots: "Next" and "Stop for now". With `delayed` feedback, after a
+completed target hold: "matches: 104 / 200". The window is created only
+by `session run` and `doctor`.
+
+### 21.10 Phase 0 tests
+
+- Canonical encoding golden vector: a fixed record's bytes and sha256.
+- Store: append/verify round-trip; one flipped byte fails; non-canonical
+  line fails; torn tail fails; `recover` restores a record that lost only
+  its newline, quarantines a genuinely torn uncheckpointed tail, and fails
+  closed (no change) when truncation would drop a checkpointed record;
+  `recover <session-id>` exits 3 without writing when the checkpoint log
+  is torn, and writes neither session file when only one passes; a peek
+  that was displayed and then had its public record torn (checkpoint
+  intact) makes `recover` refuse the truncation and `analyze` refuse the
+  session; an interrupted truncation leaves a quarantine file and the next
+  recovery appends the missing `recovered` record;
+  `recover --checkpoints` restores a lost newline and fails closed on any
+  other torn tail; suffix
+  truncation detected via checkpoint; float rejected on write; lock
+  contention between two processes (`subprocess`) yields exit 2.
+- Recovery: simulated interruption after every durable write of a hold,
+  a sitting end and `plan new`; additive recovery restores a valid
+  session; a second run is a no-op; orphan vault reported.
+- Protocol: slot counts and shuffle; commitment opens; `shown` never
+  reveals the bit; the public log contains no `declared_bit`, `matches`
+  or `ones` fields; session-id collision refused.
+- Engine (fake clock, scripted events, `DeterministicSource` in test
+  mode): no bits before press; exactly `hold_bits` bits; offsets equal the
+  schedule under an on-time clock; early release aborts with partial bits;
+  release processed before the last read aborts, after it is ignored;
+  X11 release/press pair with equal event time is coalesced; a release and
+  press with different times aborts (genuine quick repress); no reads
+  while a release is pending; a pending release across the last deadline;
+  holding past completion starts nothing; a key still held from the
+  previous slot cannot start the next hold; after focus loss Space needs a
+  release first;
+  focus loss and close abort; lateness over the limit aborts with
+  `timing`; stale callbacks ignored; second input ignored while held;
+  aborts consume slots; `session_end` after the last slot.
+- Analysis edge cases: pooled `n/a` when no session has both arms;
+  pooling skips incomplete sessions' outcomes unless `--peek` is given (and
+  then records a `peek` in each).
+- Stats: Beta quantile values; permutation reproducibility and a
+  known-answer case; Jeffreys intervals; minimum detectable lean.
+- Analysis: incomplete session without `--peek` shows no outcomes; with
+  `--peek` writes and checkpoints a `peek` record before showing outcomes
+  and labels exploratory; a session whose uncheckpointed tail was repaired
+  (`recovered` present) is never labelled confirmatory; synthetic
+  sessions with `SimulatedSenderSource(q=0.7)` give a small p and
+  `moderate`/`toward`, `q=0.3` gives `away`; **a known-answer case with
+  two sessions of different source bias and opposite HI/LO allocation and
+  no effect within sessions gives no pooled signal** (and would under
+  global relabelling).
+- Calibrate: cutoff exclusivity, empty and zero-target exit 2, file hash
+  stable under a fixed clock.
+- Sources: deterministic unpacking vectors.
+- Hold window: a smoke test that builds the window and drives it with
+  `event_generate` where a display exists (skipped otherwise). A manual
+  real-Tk checklist per platform, recorded in `PROGRESS.md`: Space
+  auto-repeat over a full hold, genuine quick repress, mouse drag-off
+  release, focus loss, window close, and release within one period of the
+  last deadline.
 
 ## Appendix A. Deferred designs
 
 - **Ambient mode**: a ring buffer fills continuously and a narrator emits
   transmissions on a pre-declared evidence threshold or silence timer.
-  Undefined for v1 because it has no declared target to score against; if
-  revived it needs its own definition of evidence. Never counted as
-  experimental evidence.
-- **UDP and shared-memory sources**: ambient-only, `experimental: False`,
-  because their input can be influenced by ordinary means.
+  Undefined for v1 because it has no declared target to score against.
+  Never counted as experimental evidence.
+- **UDP and shared-memory sources**: ambient-only, `experimental: False`.
 - **Hardware RNG A/B**: OS entropy vs a USB noise diode as a logged
   condition; also a test of generation-at-intention vs pre-seeded bits.
-  Device choice, and whether its driver justifies the first non-stdlib
-  dependency, are decided then.
 - **8-bit word codebook**: 256 words, one byte per word.
 - **Personal voice fine-tune**: only after held-out decoding beats chance.

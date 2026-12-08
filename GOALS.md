@@ -23,8 +23,8 @@ receiver says so and the logs prove it.
 The measurement and the goal share one primitive: **a hold that wills
 one bit**, HI or LO.
 
-- In the experiment, you declare HI or LO, hold, and we score the bits
-  against your declaration.
+- In the experiment, you are given HI or LO (randomly assigned), hold,
+  and we score the bits against that instruction.
 - In the speller, the LLM splits its belief over possible messages into
   two halves and shows them to you ("HI if your word is here, LO if it
   is there"). You know your message, so you know which half to will.
@@ -72,8 +72,11 @@ is the difference between telepathy and typing.
 - A null result stays visible. If calibrated lean is 0.50, the speller's
   belief does not move, and the UI says the signal is indistinguishable
   from chance.
-- Intention is declared and logged before bits exist. Targets are sealed
-  before sessions start.
+- Instructions are committed (hashed with a secret nonce) before bits
+  exist. Measurement HI/LO is randomly assigned, not chosen. Targets are
+  sealed before rounds start.
+- Every scheduled attempt counts: aborts consume their slot, peeks at
+  unfinished sessions are recorded.
 - The decoder and LLM never see declarations or sealed targets. With
   that boundary intact, the chance distribution of the result is exact.
 - Logs are append-only, hash-chained, raw bits kept forever.
@@ -90,7 +93,8 @@ is the difference between telepathy and typing.
   higher than chance allows, replicated, and surviving sham and baseline
   controls.
 - **Dream success** is a slow but genuine message: at a 52% lean and 20
-  bits/s, with a language-model prior, roughly one character a minute.
+  bits/s, with a language-model prior, roughly one character every 75
+  seconds.
 
 ## Speculative frames worth keeping alive
 
@@ -100,9 +104,10 @@ These are not claims. They are reasons particular conditions are logged.
   observed, and intention acts at observation. Feedback `none` makes
   analysis the first observer. Sham blocks are blocks where you observed
   the wrong bits.
-- **Pre-recorded randomness.** OS entropy is a seeded stream, so the bits
-  of a hold are largely fixed before you press. Any effect on it would
-  be retroactive in Schmidt's sense. Hardware RNG A/B later turns this
+- **Pre-recorded randomness.** OS entropy is a seeded generator, so on
+  some systems the bits of a hold may be largely determined by state that
+  existed before you press. Any effect on it would then be retroactive in
+  Schmidt's sense. Hardware RNG A/B later turns this
   into a test of "generated at intention time" vs "fixed beforehand".
 - **Goal orientation.** If the holistic channel beats the explicit one,
   the mind is not pushing bits; it is aiming at outcomes, and the LLM is
