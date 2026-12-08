@@ -10,7 +10,7 @@ from antenna import __version__
 from antenna.canonical import commitment
 from antenna.clock import Clock
 from antenna.config import Config
-from antenna.store import ChainLog, DataDir, StoreError, read_log
+from antenna.store import ChainLog, DataDir, StoreError, read_head
 
 PRIMARY_METRIC = "hi_lo_separation_within_session_permutation"
 STOPPING_RULE = "all_slots_attempted"
@@ -52,22 +52,14 @@ def plan_settings(cfg: Config, source_name: str, generation: str) -> dict:
 
 
 def append_checkpoint(dd: DataDir, session: str, clock: Clock) -> dict:
-    pub = read_log(dd.public_path(session))
-    vault = read_log(dd.vault_path(session))
-
-    def head(state) -> dict:
-        recs = state.good_records
-        if not recs:
-            raise StoreError(f"cannot checkpoint empty log {state.path.name}")
-        return {"seq": recs[-1]["seq"], "hash": recs[-1]["hash"]}
-
+    heads = {}
+    for stream in ("public", "vault"):
+        h = read_head(dd.stream_path(session, stream))
+        if h is None:
+            raise StoreError(f"cannot checkpoint empty {stream} log for {session}")
+        heads[stream] = h
     log = ChainLog(dd.checkpoints_path, "*", clock)
-    return log.append(
-        "checkpoint",
-        target_session=session,
-        public=head(pub),
-        vault=head(vault),
-    )
+    return log.append("checkpoint", target_session=session, public=heads["public"], vault=heads["vault"])
 
 
 def new_session(

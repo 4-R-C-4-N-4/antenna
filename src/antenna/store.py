@@ -292,7 +292,43 @@ class DataDir:
             fh.flush()
             os.fsync(fh.fileno())
 
-    def quarantine_files(self, file_name: str) -> list[Path]:
+    def write_atomic(self, path: Path, data: bytes) -> None:
+        """Publish a complete, fsynced file under its final name (never partial)."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+
+    def stream_path(self, session: str, stream: str) -> Path:
+        return self.public_path(session) if stream == "public" else self.vault_path(session)
+
+    def quarantine_path(self, session: str, stream: str, stamp: str) -> Path:
+        return self.quarantine_dir / f"{session}.{stream}.{stamp}.torn"
+
+    def quarantine_files(self, session: str, stream: str) -> list[Path]:
         if not self.quarantine_dir.exists():
             return []
-        return sorted(self.quarantine_dir.glob(f"{file_name}.*.torn"))
+        return sorted(self.quarantine_dir.glob(f"{session}.{stream}.*.torn"))
+
+    def checkpoint_targets(self) -> list[str]:
+        st = read_log(self.checkpoints_path)
+        return sorted(
+            {
+                r["target_session"]
+                for r in st.good_records
+                if r.get("type") == "checkpoint" and isinstance(r.get("target_session"), str)
+            }
+        )
+
+
+def read_head(path: Path) -> dict | None:
+    """Seq and hash of the last complete record, without exposing contents."""
+    st = read_log(path)
+    recs = st.good_records
+    if not recs:
+        return None
+    return {"seq": recs[-1]["seq"], "hash": recs[-1]["hash"]}

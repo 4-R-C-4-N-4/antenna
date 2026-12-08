@@ -14,7 +14,9 @@ from antenna.verify import verify_session
 
 
 class CalibrationError(RuntimeError):
-    pass
+    def __init__(self, msg: str, skipped: dict[str, str] | None = None):
+        super().__init__(msg)
+        self.skipped = skipped or {}
 
 
 @dataclass
@@ -71,9 +73,9 @@ def calibrate(dd: DataDir, until: date, prior: tuple[int, int], clock: Clock) ->
             }
         )
     if not inputs:
-        raise CalibrationError("no eligible sessions before the cutoff")
+        raise CalibrationError("no eligible sessions before the cutoff", skipped)
     if sum(g["holds"] for g in keys.values()) == 0:
-        raise CalibrationError("eligible sessions have zero completed target holds")
+        raise CalibrationError("eligible sessions have zero completed target holds", skipped)
     a0, b0 = prior
     payload = {
         "v": 1,
@@ -89,8 +91,8 @@ def calibrate(dd: DataDir, until: date, prior: tuple[int, int], clock: Clock) ->
     data = canonical(payload)
     h = sha256_hex(data)
     path = dd.channel_dir / f"channel-{h[:12]}.json"
-    if not path.exists():
-        dd.write_new_file(path, data)
+    if not path.exists() or path.read_bytes() != data:
+        dd.write_atomic(path, data)  # complete file under its final name, or a damaged one replaced
     summaries = {
         k: lean_summary(g["m"], g["n"], prior) for k, g in keys.items() if g["n"] > 0
     }

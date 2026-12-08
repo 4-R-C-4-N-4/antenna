@@ -308,13 +308,117 @@ def test_delayed_feedback_reveal(dd, clock):
     results = [complete_hold(c, clock) for _ in range(2)]
     target = [r for r in results if r.feedback_matches is not None]
     assert len(target) == 1 and target[0].feedback_n == 4
-    # baseline gets no feedback
-    assert sum(1 for r in results if r.feedback_matches is None) == 1
-    # reveal is written by the UI after display; session already complete here,
-    # so emulate a mid-session reveal in a fresh session instead
-    sid2, c2 = setup(dd, clock, hi=2, lo=0, baseline=0, hold_bits=2, feedback="delayed", session_id="D2")
-    r = complete_hold(c2, clock)
-    c2.revealed(r.slot)
-    complete_hold(c2, clock)
-    assert len(records(dd, sid2, "reveal")) == 1
-    assert verify_session(dd, sid2).clean
+    assert sum(1 for r in results if r.feedback_matches is None) == 1  # baseline: no feedback
+    assert len(records(dd, sid, "reveal")) == 1
+    assert verify_session(dd, sid).clean
+
+
+def test_final_slot_delayed_feedback_revealed_before_session_end(dd, clock):
+    sid, c = setup(dd, clock, hi=1, lo=0, baseline=0, hold_bits=3, feedback="delayed")
+    c.show_next()
+    r = c.mouse_press()
+    while r is None:
+        clock.set_ns(c.next_wakeup_ns())
+        r = c.tick()
+    assert r.last and r.feedback_matches is not None
+    assert not c.finished and not records(dd, sid, "session_end")  # waits for display
+    c.after_display(r)
+    types = [x["type"] for x in records(dd, sid)]
+    assert types[-4:] == ["hold", "reveal", "sitting_end", "session_end"]
+    assert c.finished and verify_session(dd, sid).clean
+
+
+def test_stop_after_undisplayed_final_slot_still_finalizes(dd, clock):
+    sid, c = setup(dd, clock, hi=1, lo=0, baseline=0, hold_bits=2)
+    c.show_next()
+    r = c.mouse_press()
+    while r is None:
+        clock.set_ns(c.next_wakeup_ns())
+        r = c.tick()
+    c.stop("window_closed")
+    assert records(dd, sid, "session_end") and verify_session(dd, sid).clean
+
+
+def test_write_failure_fails_closed_no_second_terminal_record(dd, clock, monkeypatch):
+    from antenna.engine import EngineError
+
+    sid, c = setup(dd, clock, hi=1, lo=1, baseline=0, hold_bits=2)
+    c.show_next()
+    c.mouse_press()
+    real = c.vault.append
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(c.vault, "append", boom)
+    clock.set_ns(c.next_wakeup_ns())
+    with pytest.raises(EngineError):
+        c.tick()
+    monkeypatch.setattr(c.vault, "append", real)
+    for call in (c.mouse_release, c.tick, lambda: c.space_press(1), c.focus_out):
+        with pytest.raises(EngineError):
+            call()
+    assert len(records(dd, sid, "hold")) == 1 and not records(dd, sid, "aborted")
+    # recovery restores the missing score and closes the sitting
+    from antenna.recovery import additive_recover
+
+    additive_recover(dd, sid, clock)
+    assert verify_session(dd, sid).clean
+
+
+class SpySource:
+    """Records how many records the public log had at each bit read."""
+
+    name = "spy"
+    generation = "spy"
+    experimental = False
+
+    def __init__(self, path):
+        self.path = path
+        self.at_read: list[int] = []
+
+    def read_bits(self, n):
+        self.at_read.append(len(read_log(self.path).good_records))
+        return [1] * n
+
+
+def test_shown_is_durable_before_the_first_read(dd, clock):
+    probe = SpySource(None)
+    sid = make_session(dd, clock, probe, hi=1, lo=0, baseline=0, hold_bits=2, session_id="SPY")
+    probe.path = dd.public_path(sid)
+    c = controller(dd, sid, probe, clock)
+    c.start_sitting()
+    c.show_next()
+    n_before = len(read_log(probe.path).good_records)
+    assert read_log(probe.path).good_records[-1]["type"] == "shown"
+    r = c.mouse_press()
+    while r is None:
+        clock.set_ns(c.next_wakeup_ns())
+        r = c.tick()
+    assert probe.at_read[0] == n_before  # shown on disk before bit 0; no writes during the hold
+    assert set(probe.at_read) == {n_before}
+
+
+class SlowSource:
+    name = "slow"
+    generation = "slow"
+    experimental = False
+
+    def __init__(self, clock, ms):
+        self.clock, self.ms = clock, ms
+
+    def read_bits(self, n):
+        self.clock.advance_ms(self.ms)
+        return [0] * n
+
+
+def test_acquisition_time_is_measured_after_the_read(dd, clock):
+    src = SlowSource(clock, 45)  # slower than max_lateness_ms (40)
+    sid = make_session(dd, clock, src, hi=1, lo=0, baseline=0, hold_bits=5, session_id="SLOW")
+    c = controller(dd, sid, src, clock)
+    c.start_sitting()
+    c.show_next()
+    r = c.mouse_press()
+    assert r is not None and r.reason == "timing"
+    ab = records(dd, sid, "aborted")[0]
+    assert ab["offsets_us"] == [45_000] and ab["n_bits"] == 1

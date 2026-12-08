@@ -8,7 +8,7 @@ from antenna.verify import verify_session
 from conftest import DeterministicSource, complete_hold, controller, make_session
 
 
-class Crash(Exception):
+class Crash(BaseException):  # like process death: not caught by `except Exception`
     pass
 
 
@@ -211,7 +211,7 @@ def test_interrupted_truncation_appends_missing_recovered(dd, clock):
         fh.write(b"torn-bytes")
     st = read_log(dd.public_path(sid))
     # emulate a crash after quarantine + truncate, before the recovered record
-    dd.write_new_file(dd.quarantine_dir / f"{sid}.jsonl.x.torn", st.torn)
+    dd.write_new_file(dd.quarantine_path(sid, "public", "x"), st.torn)
     dd.truncate(dd.public_path(sid), st.retained_length)
     chk = verify_session(dd, sid)
     assert any("quarantine" in n for n in chk.needs)

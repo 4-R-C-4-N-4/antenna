@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from antenna.clock import Clock
 from antenna.protocol import append_checkpoint
 from antenna.stats import (
-    N_PERMUTATIONS,
     Stratum,
     beta_interval,
     jeffreys_interval,
@@ -56,14 +55,14 @@ class SessionData:
         return self.slots[slot]["declared_bit"]
 
     def stratum(self) -> Stratum:
-        fr, lab = [], []
+        ones, lab = [], []
         for h in self.holds:
             d = self.declared(h["slot"])
             if d is None:
                 continue
-            fr.append(h["bits"].count("1") / h["n_bits"])
+            ones.append(h["bits"].count("1"))
             lab.append(d)
-        return Stratum(fr, lab)
+        return Stratum(ones, self.plan["settings"]["hold_bits"], lab)
 
     def label(self) -> tuple[str, list[str]]:
         reasons = []
@@ -91,6 +90,13 @@ def load_session(chk: SessionCheck) -> SessionData:
         complete=any(r["type"] == "session_end" for r in P),
         peeks=sum(1 for r in P if r["type"] == "peek"),
         recovered=any(r["type"] == "recovered" for r in P + V),
+    )
+
+
+def _fmt_p(res) -> str:
+    return (
+        f"{res.p:.6f} = (1 + {res.hits}) / (1 + {res.n_perm:,}) "
+        f"(within-session relabellings)"
     )
 
 
@@ -142,14 +148,15 @@ def session_report(sd: SessionData) -> tuple[dict, list[str]]:
     st = sd.stratum()
     out["n_hi"], out["n_lo"] = st.n_hi, st.n_lo
     if st.n_hi >= 2 and st.n_lo >= 2:
-        d, p = permutation_test([st], seed_from(sd.session))
-        out["d"], out["p"] = d, p
+        res = permutation_test([st], seed_from(sd.session))
+        out["d"], out["p"], out["hits"] = float(res.statistic), res.p, res.hits
         L.append(
-            f"  Primary  HI-LO separation d = {d:+.5f} (HI {st.n_hi} holds, LO {st.n_lo} holds); "
-            f"permutation p = {p:.4f} ({N_PERMUTATIONS:,} within-session relabellings)"
+            f"  Primary  HI-LO separation d = {float(res.statistic):+.5f} (HI {st.n_hi} holds, "
+            f"LO {st.n_lo} holds); permutation p = {_fmt_p(res)}"
         )
     else:
         out["d"] = out["p"] = None
+        out["hits"] = None
         L.append(f"  Primary  HI-LO separation: n/a (needs >= 2 completed HI and LO holds; have {st.n_hi}/{st.n_lo})")
     counts = {"HI": [0, 0], "LO": [0, 0], "baseline": [0, 0]}
     m = n_t = 0
@@ -203,6 +210,7 @@ def session_report(sd: SessionData) -> tuple[dict, list[str]]:
 def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) -> Report:
     rep = Report()
     datas: list[SessionData] = []
+    session_ids = sorted(dict.fromkeys(session_ids))  # deduplicate; order-independent
     for sid in session_ids:
         chk = verify_session(dd, sid)
         if chk.errors:
@@ -217,11 +225,14 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
                 by_reason: dict[str, int] = {}
                 for r in sd.aborted:
                     by_reason[r["reason"]] = by_reason.get(r["reason"], 0) + 1
-                rep.sessions[sid] = {"label": "in progress", "progress_only": True}
+                rep.sessions[sid] = {"label": "in progress", "progress_only": True, "peeks": sd.peeks}
+                reasons = ", ".join(f"{k} {v}" for k, v in sorted(by_reason.items()))
                 rep.lines.append(
                     f"Session {sid}  [in progress] attempted {sd.attempted}/{len(sd.slots)}, "
-                    f"completed {len(sd.holds)}, aborted {len(sd.aborted)} {by_reason or ''}"
-                    " - outcomes hidden until complete (use --peek; it is recorded)"
+                    f"completed {len(sd.holds)}, aborted {len(sd.aborted)}"
+                    + (f" ({reasons})" if reasons else "")
+                    + f"; peeks {sd.peeks}"
+                    + " - outcomes hidden until complete (use --peek; it is recorded)"
                 )
                 continue
             # Record the peek and checkpoint it BEFORE any outcome is computed or shown.
@@ -238,23 +249,25 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
         rep.lines += lines + [""]
 
     if len(datas) > 1:
-        strata = [sd.stratum() for sd in datas]
-        ids = ",".join(sorted(sd.session for sd in datas))
+        strata = [sd.stratum() for sd in datas]  # datas are sorted by session id
+        ids = ",".join(sd.session for sd in datas)
         res = permutation_test(strata, seed_from(ids))
-        pooled: dict = {"sessions": [sd.session for sd in datas]}
+        used = [(sd.session, st.n_hi, st.n_lo) for sd, st in zip(datas, strata) if st.n_hi and st.n_lo]
+        pooled: dict = {"sessions": [sd.session for sd in datas], "strata_used": used}
         rep.lines.append(f"Pooled across {len(datas)} sessions  [exploratory]")
         if res is None:
             pooled["D"] = pooled["p"] = None
             rep.lines.append("  Stratified HI-LO separation: n/a (no session has both completed arms)")
         else:
-            pooled["D"], pooled["p"] = res
+            pooled["D"], pooled["p"], pooled["hits"] = float(res.statistic), res.p, res.hits
+            used_txt = ", ".join(f"{sid} HI {h}/LO {l}" for sid, h, l in used)
             rep.lines.append(
-                f"  Stratified HI-LO separation D = {res[0]:+.5f}; permutation p = {res[1]:.4f} "
-                f"({N_PERMUTATIONS:,} relabellings within each session)"
+                f"  Stratified HI-LO separation D = {float(res.statistic):+.5f} over {used_txt}; "
+                f"permutation p = {_fmt_p(res)}"
             )
         groups: dict[tuple[str, tuple[int, int]], list[int]] = {}
         for sd in datas:
-            g = groups.setdefault((sd.key, sd.prior), [0, 0])
+            g = groups.setdefault((sd.key, sd.prior), [0, 0, 0])
             for h in sd.holds:
                 d = sd.declared(h["slot"])
                 if d is None:
@@ -262,15 +275,18 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
                 k, n = h["bits"].count("1"), h["n_bits"]
                 g[0] += k if d == 1 else n - k
                 g[1] += n
+                g[2] += 1
         pooled["lean"] = {}
-        for (key, prior), (m, n) in sorted(groups.items()):
+        for (key, prior), (m, n, holds) in sorted(groups.items()):
+            label = f"{key} prior Beta({prior[0]},{prior[1]})"
             if n == 0:
-                rep.lines.append(f"  Lean {key} prior Beta{prior}: n/a")
+                rep.lines.append(f"  Lean {label}: n/a")
                 continue
             ls = lean_summary(m, n, prior)
-            pooled["lean"][key] = ls
+            ls["holds"] = holds
+            pooled["lean"][label] = ls
             rep.lines.append(
-                f"  Lean {key} prior Beta{prior}: matches {m}/{n}, q = {ls['mean']:.5f} "
+                f"  Lean {label}: {holds} holds, matches {m}/{n}, q = {ls['mean']:.5f} "
                 f"[{ls['ci'][0]:.5f}, {ls['ci'][1]:.5f}], strength {ls['strength']}, lean {ls['lean']}"
             )
         rep.pooled = pooled

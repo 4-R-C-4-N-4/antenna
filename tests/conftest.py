@@ -82,6 +82,7 @@ def complete_hold(c: SessionController, clock: FakeClock, inp: str = "mouse"):
     while r is None:
         clock.set_ns(c.next_wakeup_ns())
         r = c.tick()
+    c.after_display(r)  # what the UI does once the result is on screen
     if inp == "mouse":
         c.mouse_release()
     else:

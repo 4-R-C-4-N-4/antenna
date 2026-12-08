@@ -158,12 +158,11 @@ class HoldMachine:
     def press(self, inp: str) -> None:
         if inp not in self.input_modes or self.state != ARMED:
             return
-        now = self.clock.monotonic_ns()
         self.owner = inp
-        self.t0 = now
+        self.t0 = self.clock.monotonic_ns()
         self.started_at = utc_iso(self.clock.utc_now())
         self.state = SAMPLING
-        self._read(now)  # bit 0 is read in the press handler
+        self._read()  # bit 0 is read in the press handler
 
     def release(self, inp: str) -> None:
         if self.state == SAMPLING and inp == self.owner:
@@ -181,17 +180,17 @@ class HoldMachine:
         """Read the next bit if it is due and no release is pending."""
         if self.state != SAMPLING or self.blocked:
             return
-        now = self.clock.monotonic_ns()
-        if now < self.deadline_ns(len(self.bits)):
+        if self.clock.monotonic_ns() < self.deadline_ns(len(self.bits)):
             return
-        self._read(now)
+        self._read()
 
     # --- internals -----------------------------------------------------
 
-    def _read(self, now: int) -> None:
+    def _read(self) -> None:
         i = len(self.bits)
-        lateness = now - self.deadline_ns(i)
         bit = self.source.read_bits(1)[0]
+        now = self.clock.monotonic_ns()  # timestamp the acquisition itself
+        lateness = now - self.deadline_ns(i)
         self.bits.append(1 if bit else 0)
         self.offsets_us.append((now - self.t0) // 1000)
         self.max_lateness_us = max(self.max_lateness_us, lateness // 1000)
@@ -231,6 +230,7 @@ class SealResult:
     reason: str | None
     feedback_matches: int | None = None  # set only for delayed feedback
     feedback_n: int | None = None
+    last: bool = False  # the session's final slot; call after_display() to finalize
 
 
 class SessionController:
@@ -251,9 +251,10 @@ class SessionController:
             raise EngineError("session has no plan")
         self.plan = pub[0]
         self.settings = self.plan["settings"]
-        if self.settings["source"] != source.name and not test_mode:
+        if (self.settings["source"], self.settings["generation"]) != (source.name, source.generation):
             raise EngineError(
-                f"plan source {self.settings['source']!r} != runtime source {source.name!r}"
+                f"plan source {self.settings['source']!r}/{self.settings['generation']!r} != "
+                f"runtime source {source.name!r}/{source.generation!r}"
             )
         assignment = self.vault.records[0]
         if assignment["type"] != "assignment":
@@ -270,6 +271,8 @@ class SessionController:
         self.current: Slot | None = None
         self.in_sitting = False
         self.finished = self.next_slot >= len(self.slots)
+        self.failed: Exception | None = None
+        self._pending_final = False
 
     @staticmethod
     def _sitting_open(pub: list[dict]) -> bool:
@@ -292,19 +295,34 @@ class SessionController:
         """Hook for SimulatedSenderSource in tests. Not used by any decoder."""
         return None if self.current is None else self.current.declared_bit
 
+    def _check_usable(self) -> None:
+        if self.failed is not None:
+            raise EngineError(f"sitting failed earlier ({self.failed!r}); run `antenna recover`")
+
+    def _persist(self, fn, *a, **k):
+        """Run a write; on any failure the controller fails closed."""
+        try:
+            return fn(*a, **k)
+        except Exception as exc:
+            self.failed = exc
+            self.machine = None
+            raise EngineError(f"could not write the log ({exc!r}); the sitting is closed") from exc
+
     def start_sitting(self) -> None:
+        self._check_usable()
         if self.finished:
             raise EngineError("session is already complete")
         self.sitting += 1
-        self.public.append("sitting_start", sitting=self.sitting, next_slot=self.next_slot)
+        self._persist(self.public.append, "sitting_start", sitting=self.sitting, next_slot=self.next_slot)
         self.in_sitting = True
 
     def show_next(self) -> SlotView:
         """Write `shown` and arm the next slot."""
-        if not self.in_sitting or self.machine is not None or self.finished:
+        self._check_usable()
+        if not self.in_sitting or self.machine is not None or self.finished or self._pending_final:
             raise EngineError("cannot show a slot now")
         slot = self.slots[self.next_slot]
-        self.public.append("shown", slot=slot.slot, condition=slot.condition)
+        self._persist(self.public.append, "shown", slot=slot.slot, condition=slot.condition)
         self.current = slot
         self.machine = HoldMachine(
             self.source,
@@ -318,36 +336,44 @@ class SessionController:
         return SlotView(slot.slot, self.total, slot.condition, slot.declared_bit)
 
     def mouse_press(self) -> SealResult | None:
+        self._check_usable()
         if self.machine:
             self.machine.press("mouse")
         return self._after_event()
 
     def mouse_release(self) -> SealResult | None:
+        self._check_usable()
         if self.machine:
             self.machine.release("mouse")
         return self._after_event()
 
     def space_press(self, event_time: int | None) -> SealResult | None:
+        self._check_usable()
         self._dispatch_space(self.space.raw_press(event_time))
         return self._after_event()
 
     def space_release(self, event_time: int | None) -> SealResult | None:
+        self._check_usable()
         self._dispatch_space(self.space.raw_release(event_time))
         return self._after_event()
 
     def focus_out(self) -> SealResult | None:
+        self._check_usable()
         self.space.focus_lost()
         if self.machine:
             self.machine.focus_out()
         return self._after_event()
 
     def tick(self) -> SealResult | None:
+        self._check_usable()
         self._dispatch_space(self.space.poll())
         if self.machine:
             self.machine.tick()
         return self._after_event()
 
     def next_wakeup_ns(self) -> int | None:
+        if self.failed is not None:
+            return None
         cands = []
         if self.machine is not None:
             w = self.machine.next_wakeup_ns()
@@ -368,19 +394,29 @@ class SessionController:
             return (0, self.settings["hold_bits"])
         return (len(self.machine.bits), self.machine.hold_bits)
 
-    def revealed(self, slot: int) -> None:
-        """Called by the UI after delayed feedback has been displayed."""
-        self.public.append("reveal", slot=slot)
+    def after_display(self, result: SealResult) -> None:
+        """Called once the UI has shown a sealed result: records the reveal for
+        delayed feedback, then finalizes the session if this was the last slot."""
+        self._check_usable()
+        if result.feedback_matches is not None:
+            self._persist(self.public.append, "reveal", slot=result.slot)
+        if result.last and self._pending_final:
+            self._complete()
 
     def stop(self, reason: str) -> None:
         """End the sitting ('user_stop' or 'window_closed')."""
+        if self.failed is not None:
+            return  # logs are left for recovery
         if self.machine is not None and self.machine.state in (ARMED, SAMPLING):
             self.machine.close()
             self._after_event()
+        if self._pending_final:
+            self._complete()
+            return
         if self.in_sitting:
-            self.public.append("sitting_end", sitting=self.sitting, reason=reason)
+            self._persist(self.public.append, "sitting_end", sitting=self.sitting, reason=reason)
             self.in_sitting = False
-            append_checkpoint(self.dd, self.session, self.clock)
+            self._persist(append_checkpoint, self.dd, self.session, self.clock)
 
     # --- internals -----------------------------------------------------
 
@@ -395,17 +431,20 @@ class SessionController:
 
     def _after_event(self) -> SealResult | None:
         m = self.machine
-        if m is None or m.state != DONE:
+        if m is None or m.state != DONE or m.outcome is None:
             return None
+        # Detach the machine before any write, so a failed write can never be
+        # retried by a later input event (no second terminal record).
+        self.machine = None
         return self._seal(m.outcome)
 
     def _seal(self, out: HoldOutcome) -> SealResult:
         slot = self.current
         assert slot is not None
-        src = {"source": self.source.name, "generation": self.source.generation}
         result = SealResult(slot.slot, out.completed, out.reason)
         if out.completed:
-            self.public.append(
+            self._persist(
+                self.public.append,
                 "hold",
                 slot=slot.slot,
                 input=out.input,
@@ -415,14 +454,16 @@ class SessionController:
                 bits=bits_to_str(out.bits),
                 offsets_us=out.offsets_us,
                 max_lateness_us=out.max_lateness_us,
-                **src,
+                source=self.source.name,
+                generation=self.source.generation,
             )
             ones = sum(out.bits)
             n = len(out.bits)
             matches = None
             if slot.declared_bit is not None:
                 matches = ones if slot.declared_bit == 1 else n - ones
-            self.vault.append(
+            self._persist(
+                self.vault.append,
                 "score",
                 slot=slot.slot,
                 declared_bit=slot.declared_bit,
@@ -435,7 +476,8 @@ class SessionController:
                 result.feedback_matches = matches
                 result.feedback_n = n
         else:
-            self.public.append(
+            self._persist(
+                self.public.append,
                 "aborted",
                 slot=slot.slot,
                 reason=out.reason,
@@ -444,22 +486,24 @@ class SessionController:
                 n_bits=len(out.bits),
                 bits=bits_to_str(out.bits),
                 offsets_us=out.offsets_us,
-                **src,
+                source=self.settings["source"],
+                generation=self.settings["generation"],
             )
-        self.machine = None
         self.current = None
         self.next_slot += 1
         if self.next_slot >= len(self.slots):
-            self._complete()
+            result.last = True
+            self._pending_final = True
         return result
 
     def _complete(self) -> None:
+        self._pending_final = False
         self.finished = True
         if self.in_sitting:
-            self.public.append("sitting_end", sitting=self.sitting, reason="session_complete")
+            self._persist(self.public.append, "sitting_end", sitting=self.sitting, reason="session_complete")
             self.in_sitting = False
-        self.public.append("session_end", **session_end_fields(self.public.records))
-        append_checkpoint(self.dd, self.session, self.clock)
+        self._persist(self.public.append, "session_end", **session_end_fields(self.public.records))
+        self._persist(append_checkpoint, self.dd, self.session, self.clock)
 
 
 def session_end_fields(public: list[dict]) -> dict:

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from antenna.canonical import CanonicalError, ZERO_HASH, parse_line, record_hash, sha256_hex
+from antenna.canonical import ZERO_HASH, CanonicalError, parse_line, record_hash, sha256_hex
 from antenna.clock import Clock, utc_iso
 from antenna.engine import session_end_fields
 from antenna.protocol import append_checkpoint
-from antenna.store import ChainLog, DataDir, LogState, read_log
-from antenna.verify import latest_checkpoint, verify_session
+from antenna.store import ChainLog, DataDir, LogState, chain_errors, read_log
+from antenna.verify import CHECKPOINT_SCHEMAS, SchemaError, check_schema, latest_checkpoint, verify_session
 
 
 class RecoveryRefused(RuntimeError):
@@ -21,19 +21,64 @@ class RecoveryReport:
     actions: list[str] = field(default_factory=list)
 
 
-def _newline_only(state: LogState) -> bool:
-    """True if the torn bytes are a complete, correctly chained record missing only '\\n'."""
+def _chain_ok(records: list[dict]) -> bool:
+    prev = ZERO_HASH
+    for i, r in enumerate(records):
+        if r.get("seq") != i or r.get("prev_hash") != prev or r.get("hash") != record_hash(r):
+            return False
+        prev = r["hash"]
+    return True
+
+
+def _torn_record(state: LogState) -> dict | None:
+    """The torn bytes as a record, if only the final newline was lost."""
     if state.torn is None:
-        return False
+        return None
     try:
-        rec = parse_line(state.torn)
+        return parse_line(state.torn)
     except CanonicalError:
-        return False
-    recs = state.good_records
-    if len(recs) != len(state.records):
-        return False
-    prev = recs[-1]["hash"] if recs else ZERO_HASH
-    return rec.get("seq") == len(recs) and rec.get("prev_hash") == prev and rec.get("hash") == record_hash(rec)
+        return None
+
+
+@dataclass
+class _Plan:
+    stream: str
+    state: LogState
+    action: str  # "none" | "newline" | "truncate"
+    prospective: list[dict]
+
+
+def _plan_stream(dd: DataDir, session: str, stream: str, ck: dict | None) -> _Plan:
+    path = dd.stream_path(session, stream)
+    st = read_log(path)
+    if not st.exists:
+        raise RecoveryRefused(f"{stream} log for {session} is missing; nothing changed")
+    if st.parse_errors or len(st.good_records) != len(st.records):
+        raise RecoveryRefused(f"{path.name} ({stream}): damaged before its tail; nothing changed")
+    recs = list(st.good_records)
+    action = "none"
+    if st.torn is not None:
+        rec = _torn_record(st)
+        if rec is not None and _chain_ok(recs + [rec]):
+            recs.append(rec)
+            action = "newline"
+        else:
+            action = "truncate"
+    if not _chain_ok(recs):
+        raise RecoveryRefused(f"{path.name} ({stream}): hash chain broken; nothing changed")
+    if stream == "public" and not recs:
+        raise RecoveryRefused(
+            f"{path.name}: the plan was never completely written; this session is an orphan "
+            "and cannot be used (create a new plan)"
+        )
+    if ck is not None:
+        head = ck[stream]
+        if head["seq"] >= len(recs) or recs[head["seq"]]["hash"] != head["hash"]:
+            raise RecoveryRefused(
+                f"{path.name} ({stream}): repair would not preserve checkpointed record seq "
+                f"{head['seq']}; nothing changed"
+            )
+    return _Plan(stream, st, action, recs)
 
 
 def repair_checkpoints(dd: DataDir) -> RecoveryReport:
@@ -41,61 +86,57 @@ def repair_checkpoints(dd: DataDir) -> RecoveryReport:
     st = read_log(dd.checkpoints_path)
     if st.torn is None:
         return rep
-    if not _newline_only(st):
+    if st.parse_errors or not _chain_ok(st.good_records):
+        raise RecoveryRefused("checkpoints.jsonl is damaged before its tail; inspect it by hand")
+    rec = _torn_record(st)
+    if rec is None or not _chain_ok(st.good_records + [rec]):
         raise RecoveryRefused(
             "checkpoints.jsonl has a torn tail that is not a complete record; it has no independent "
             "anchor, so it must be inspected by hand"
         )
+    try:
+        check_schema(rec, CHECKPOINT_SCHEMAS, "checkpoints tail")
+    except SchemaError as exc:
+        raise RecoveryRefused(str(exc)) from exc
     dd.append_raw(dd.checkpoints_path, b"\n")
     rep.actions.append("checkpoints.jsonl: restored a missing final newline")
     return rep
 
 
 def repair_torn(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
-    """Plan repairs of both session files, then apply them (or neither)."""
+    """Validate both session files and their checkpoint first; then write, or write nothing."""
     rep = RecoveryReport()
     ck_state = read_log(dd.checkpoints_path)
     if ck_state.torn is not None:
         raise RecoveryRefused("checkpoints.jsonl is torn; run `antenna recover --checkpoints` first")
-    from antenna.store import chain_errors
-
     if ck_state.exists and chain_errors(ck_state, "*"):
         raise RecoveryRefused("checkpoints.jsonl is damaged")
     ck = latest_checkpoint(ck_state, session) if ck_state.exists else None
-    plans = []
-    for name, path in (("public", dd.public_path(session)), ("vault", dd.vault_path(session))):
-        st = read_log(path)
-        if st.torn is None:
-            continue
-        if _newline_only(st):
-            plans.append(("newline", name, path, st))
-            continue
-        kept = len(st.records)
-        if name == "public" and kept == 0:
-            raise RecoveryRefused(
-                f"{path.name}: the plan was never completely written; this session is an orphan "
-                "and cannot be used (create a new plan)"
-            )
-        if ck is not None and ck[name]["seq"] >= kept:
-            raise RecoveryRefused(
-                f"{path.name}: truncating the torn tail would drop checkpointed record seq "
-                f"{ck[name]['seq']}; nothing changed"
-            )
-        if st.parse_errors:
-            raise RecoveryRefused(f"{path.name}: damaged before its tail; nothing changed")
-        plans.append(("truncate", name, path, st))
-    for kind, name, path, st in plans:
-        if kind == "newline":
+    plans = [_plan_stream(dd, session, s, ck) for s in ("public", "vault")]  # may raise; nothing written yet
+
+    truncated = False
+    for p in plans:
+        path = dd.stream_path(session, p.stream)
+        if p.action == "newline":
             dd.append_raw(path, b"\n")
-            rep.actions.append(f"{path.name}: restored a missing final newline")
-            continue
-        torn = st.torn
-        stamp = utc_iso(clock.utc_now()).replace(":", "").replace(".", "")
-        q = dd.quarantine_dir / f"{path.name}.{stamp}.torn"
-        dd.write_new_file(q, torn)
-        dd.truncate(path, st.retained_length)
-        ChainLog(path, session, clock).append("recovered", torn_bytes=len(torn), torn_sha256=sha256_hex(torn))
-        rep.actions.append(f"{path.name}: quarantined {len(torn)} torn bytes to {q.name}")
+            rep.actions.append(f"{path.name} ({p.stream}): restored a missing final newline")
+        elif p.action == "truncate":
+            torn = p.state.torn
+            digest = sha256_hex(torn)
+            existing = [q for q in dd.quarantine_files(session, p.stream) if sha256_hex(q.read_bytes()) == digest]
+            if existing:
+                q = existing[0]  # an earlier, interrupted repair already published it
+            else:
+                stamp = utc_iso(clock.utc_now()).replace(":", "").replace(".", "")
+                q = dd.quarantine_path(session, p.stream, stamp)
+                dd.write_atomic(q, torn)
+            dd.truncate(path, p.state.retained_length)
+            ChainLog(path, session, clock).append("recovered", torn_bytes=len(torn), torn_sha256=digest)
+            rep.actions.append(f"{path.name} ({p.stream}): quarantined {len(torn)} torn bytes to {q.name}")
+            truncated = True
+    if truncated:
+        append_checkpoint(dd, session, clock)
+        rep.actions.append("appended checkpoint")
     return rep
 
 
@@ -109,24 +150,25 @@ def additive_recover(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
         return rep
     pub = ChainLog(dd.public_path(session), session, clock)
     vault = ChainLog(dd.vault_path(session), session, clock)
+    logs = {"public": pub, "vault": vault}
 
     # 1. audit records for quarantined tails whose recovered record is missing
-    for log in (pub, vault):
+    for stream, log in logs.items():
         audited = {r.get("torn_sha256") for r in log.records if r["type"] == "recovered"}
-        for q in dd.quarantine_files(log.path.name):
+        for q in dd.quarantine_files(session, stream):
             data = q.read_bytes()
             if sha256_hex(data) not in audited:
                 log.append("recovered", torn_bytes=len(data), torn_sha256=sha256_hex(data))
-                rep.actions.append(f"{log.path.name}: appended missing recovered record for {q.name}")
+                audited.add(sha256_hex(data))
+                rep.actions.append(f"{stream}: appended missing recovered record for {q.name}")
 
     P = pub.records
-    plan = P[0]
-    st = plan["settings"]
+    st = P[0]["settings"]
     slots = vault.records[0]["slots"]
 
     # 2. missing scores, recomputed from public bits and the assignment
     scored = {r["slot"] for r in vault.records if r["type"] == "score"}
-    for r in P:
+    for r in list(P):
         if r["type"] == "hold" and r["slot"] not in scored:
             ones = r["bits"].count("1")
             n = r["n_bits"]
@@ -170,9 +212,9 @@ def additive_recover(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
         pub.append("session_end", **session_end_fields(P))
         rep.actions.append("appended session_end")
 
-    # 6. checkpoint if behind
-    chk2 = verify_session(dd, session)
-    if any(n.startswith("checkpoint missing") for n in chk2.needs) or rep.actions:
+    # 6. checkpoint whenever something was appended or the latest one is behind
+    after = verify_session(dd, session)
+    if rep.actions or any(n.startswith("checkpoint missing") for n in after.needs):
         append_checkpoint(dd, session, clock)
         rep.actions.append("appended checkpoint")
     return rep

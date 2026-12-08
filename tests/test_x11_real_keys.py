@@ -96,6 +96,7 @@ def test_real_space_autorepeat_and_release(dd, x11_root):
     key(False)
     pump(root, seconds=0.1)
     assert done
+    assert seen["release"] >= 1 and seen["press"] >= 2, f"no X11 auto-repeat observed: {seen}"
     recs = read_log(dd.public_path(sid)).good_records
     holds = [r for r in recs if r["type"] == "hold"]
     aborted = [r for r in recs if r["type"] == "aborted"]

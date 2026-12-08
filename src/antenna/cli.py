@@ -118,17 +118,15 @@ def cmd_doctor(dd: DataDir, entropy_check: bool) -> int:
         ui_term.check_line("tkinter + display", False, str(exc))
         ok = False
     try:
-        dd.probe_writable()
-        ui_term.check_line("data dir writable", True, str(dd.root.resolve()))
-    except OSError as exc:
-        ui_term.check_line("data dir writable", False, str(exc))
-        ok = False
-    try:
         with dd.lock():
-            pass
-        ui_term.check_line("data lock free", True)
+            ui_term.check_line("data lock free", True)
+            dd.probe_writable()
+            ui_term.check_line("data dir writable", True, str(dd.root.resolve()))
     except LockBusy as exc:
         ui_term.check_line("data lock free", False, str(exc))
+        ok = False
+    except OSError as exc:
+        ui_term.check_line("data dir writable", False, str(exc))
         ok = False
     if entropy_check:
         from antenna.sources import OsEntropySource
@@ -250,6 +248,8 @@ def cmd_calibrate(args, cfg: Config, dd: DataDir, clock) -> int:
         res = calibrate(dd, until, (cfg.prior_alpha, cfg.prior_beta), clock)
     except CalibrationError as exc:
         ui_term.err(str(exc))
+        for sid, why in sorted(exc.skipped.items()):
+            ui_term.info(f"  skipped {sid}: {why}")
         return EXIT_USAGE
     ui_term.info(f"wrote {res.path}")
     for key, k in res.payload["keys"].items():
@@ -273,11 +273,16 @@ def cmd_verify(ids: list[str], dd: DataDir) -> int:
     for e in checkpoint_log_errors(dd):
         ui_term.err(e)
         failed = True
-    ids = ids or dd.session_ids()
+    explicit = bool(ids)
+    checkpointed = set(dd.checkpoint_targets()) if not failed else set()
+    if not ids:
+        ids = sorted(set(dd.session_ids()) | checkpointed)
     for sid in ids:
         if not dd.public_path(sid).exists():
-            ui_term.err(f"{sid}: no such session")
-            failed = True
+            if sid in checkpointed or explicit:
+                ui_term.info(f"{sid}: FAIL")
+                ui_term.info("  public log missing" + (" (it was checkpointed)" if sid in checkpointed else ""))
+                failed = True
             continue
         chk = verify_session(dd, sid)
         if chk.errors:
@@ -290,7 +295,8 @@ def cmd_verify(ids: list[str], dd: DataDir) -> int:
         for n in chk.needs:
             ui_term.info(f"  needs recovery: {n}")
     for o in dd.orphan_vaults():
-        ui_term.info(f"warning: orphan vault {o} (plan never published); never analysed")
+        if o not in checkpointed:
+            ui_term.info(f"warning: orphan vault {o} (plan never published); never analysed")
     return EXIT_VERIFY if failed else EXIT_OK
 
 

@@ -126,9 +126,9 @@ antenna/
     checkpoints.jsonl
 ```
 
-Phase 0 builds only `sources`, `encoding` (1-bit), `canonical`,
-`protocol`, `engine`, `scoring`, `stats`, `channel`, `store`, `analysis`,
-`cli`, `config`, `ui_term` and `ui_hold`.
+Phase 0 builds only `sources`, `encoding` (1-bit), `canonical`, `clock`,
+`protocol`, `engine`, `scoring`, `stats`, `channel`, `store`, `verify`,
+`recovery`, `analysis`, `cli`, `config`, `ui_term` and `ui_hold`.
 
 Import rules, enforced by a test that walks imports with `ast`. These are
 guardrails for trusted code, not a security boundary against hostile
@@ -137,9 +137,11 @@ code:
 - Only `store.py` writes files.
 - Only `llm.py` opens network connections; only `speller.py`,
   `narrator.py` and `features.py` import it.
-- Only `engine.py`, `channel.py` and `analysis.py` may obtain a vault
-  reader. `speller.py`, `holistic.py`, `llm.py`, `narrator.py` and
-  `features.py` must not import it, directly or transitively.
+- Only `engine.py`, `channel.py`, `analysis.py`, `verify.py` and
+  `recovery.py` may read vault contents; `protocol.py` writes the assignment
+  and reads only file heads for checkpoints. `speller.py`, `holistic.py`,
+  `llm.py`, `narrator.py` and `features.py` must not import any of them,
+  directly or transitively.
 - `engine.py` never imports `tkinter`. It consumes timestamped events and
   depends on interfaces (`BitSource`, `Store`, `Vault`, `Clock`), so tests
   drive it with a fake clock and simulated events.
@@ -765,8 +767,9 @@ A vault file without a public log (crash inside `plan new`) is an orphan:
   until the hold ends. The owning input is logged.
 - `<FocusOut>` on the toplevel during ARMED or SAMPLING aborts with
   `focus_lost`; window close aborts with `window_closed`.
-- During a hold the window shows only a progress bar (bits remaining) and
-  "holding"; never bit values or counts.
+- During a hold the window shows the instruction, a progress bar (bits
+  remaining) and "holding"; never bit values, counts or any score. Next and
+  Stop are disabled.
 
 ### 21.6 Canonical JSON, hashing, verification, recovery, locking
 

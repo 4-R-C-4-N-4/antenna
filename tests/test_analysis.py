@@ -42,7 +42,7 @@ def test_incomplete_without_peek_shows_progress_only(dd, clock):
     c.stop("user_stop")
     n_before = len(read_log(dd.public_path(sid)).good_records)
     rep = analyze(dd, [sid], peek=False, clock=clock)
-    assert rep.sessions[sid] == {"label": "in progress", "progress_only": True}
+    assert rep.sessions[sid] == {"label": "in progress", "progress_only": True, "peeks": 0}
     assert "outcomes hidden" in rep.text()
     assert "separation" not in rep.text()
     assert len(read_log(dd.public_path(sid)).good_records) == n_before
@@ -123,10 +123,10 @@ def test_drift_with_opposite_allocation_gives_no_pooled_signal(dd, clock):
         slots = read_log(dd.vault_path(sid)).good_records[0]["slots"]
         for r in recs:
             if r["type"] == "hold":
-                strata.append((r["bits"].count("1") / r["n_bits"], slots[r["slot"]]["declared_bit"]))
-    one = Stratum([f for f, _ in strata], [l for _, l in strata])
-    d_global, p_global = permutation_test([one], seed=1, n_perm=2000)
-    assert d_global > 0.15 and p_global < 0.01
+                strata.append((r["bits"].count("1"), slots[r["slot"]]["declared_bit"]))
+    one = Stratum([o for o, _ in strata], 100, [l for _, l in strata])
+    res = permutation_test([one], seed=1, n_perm=2000)
+    assert float(res.statistic) > 0.15 and res.p < 0.01
 
 
 def test_pooled_na_without_both_arms(dd, clock):

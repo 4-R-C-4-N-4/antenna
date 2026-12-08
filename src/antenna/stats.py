@@ -6,6 +6,7 @@ import hashlib
 import math
 import random
 from dataclasses import dataclass
+from fractions import Fraction
 
 N_PERMUTATIONS = 20_000
 Z_POWER_CONST = 1.401  # (1.96 + 0.842) / 2
@@ -117,9 +118,14 @@ def seed_from(text: str) -> int:
 
 @dataclass
 class Stratum:
-    """One session's completed target holds: per-hold ones fractions and labels."""
+    """One session's completed target holds: ones per hold, bits per hold, labels.
 
-    fractions: list[float]
+    All completed holds of a session have the same number of bits (the plan's
+    hold_bits), so contrasts can be computed exactly with integers.
+    """
+
+    ones: list[int]
+    n_bits: int
     labels: list[int]  # 1 = HI, 0 = LO
 
     @property
@@ -131,47 +137,63 @@ class Stratum:
         return len(self.labels) - self.n_hi
 
 
-def _diff(fracs: list[float], labels: list[int]) -> float:
-    hi = [f for f, l in zip(fracs, labels) if l == 1]
-    lo = [f for f, l in zip(fracs, labels) if l == 0]
-    return sum(hi) / len(hi) - sum(lo) / len(lo)
+def _weighted_contrast(s: Stratum, labels: list[int]) -> Fraction:
+    """w_s * d_s with w_s = h*l/(h+l): exact, as a Fraction."""
+    h, l = s.n_hi, s.n_lo
+    s_hi = sum(o for o, lab in zip(s.ones, labels) if lab == 1)
+    s_lo = sum(o for o, lab in zip(s.ones, labels) if lab == 0)
+    return Fraction(l * s_hi - h * s_lo, (h + l) * s.n_bits)
 
 
-def stratified_statistic(strata: list[Stratum]) -> float | None:
-    usable = [s for s in strata if s.n_hi >= 1 and s.n_lo >= 1]
+def _weight(s: Stratum) -> Fraction:
+    return Fraction(s.n_hi * s.n_lo, s.n_hi + s.n_lo)
+
+
+def usable_strata(strata: list[Stratum]) -> list[Stratum]:
+    return [s for s in strata if s.n_hi >= 1 and s.n_lo >= 1]
+
+
+def stratified_statistic(strata: list[Stratum]) -> Fraction | None:
+    """D = sum(w_s d_s) / sum(w_s), d_s = mean HI ones-fraction - mean LO ones-fraction."""
+    usable = usable_strata(strata)
     if not usable:
         return None
-    num = den = 0.0
-    for s in usable:
-        w = s.n_hi * s.n_lo / (s.n_hi + s.n_lo)
-        num += w * _diff(s.fractions, s.labels)
-        den += w
-    return num / den
+    return sum((_weighted_contrast(s, s.labels) for s in usable), Fraction(0)) / sum(
+        (_weight(s) for s in usable), Fraction(0)
+    )
 
 
-def permutation_test(
-    strata: list[Stratum], seed: int, n_perm: int = N_PERMUTATIONS
-) -> tuple[float, float] | None:
-    """Two-sided test of the (stratified) HI-LO separation.
+@dataclass
+class PermutationResult:
+    statistic: Fraction
+    hits: int  # relabellings at least as extreme as observed
+    n_perm: int
+
+    @property
+    def p(self) -> float:
+        return (1 + self.hits) / (1 + self.n_perm)
+
+
+def permutation_test(strata: list[Stratum], seed: int, n_perm: int = N_PERMUTATIONS) -> PermutationResult | None:
+    """Two-sided test of the (stratified) HI-LO separation, exact comparisons.
 
     Labels are relabelled within each stratum only, preserving its HI/LO
-    counts. Returns (statistic, p) with p = (1 + #{|d*| >= |d|}) / (1 + n_perm).
+    counts; strata are processed in the given order (callers sort them).
     """
-    usable = [s for s in strata if s.n_hi >= 1 and s.n_lo >= 1]
+    usable = usable_strata(strata)
     observed = stratified_statistic(usable)
     if observed is None:
         return None
+    total_w = sum((_weight(s) for s in usable), Fraction(0))
+    obs_abs = abs(observed * total_w)  # compare numerators; the denominator is fixed
     rng = random.Random(seed)
-    obs_abs = abs(observed)
-    eps = 1e-12 * max(1.0, obs_abs)
     hits = 0
     shuffled = [list(s.labels) for s in usable]
     for _ in range(n_perm):
-        perm_strata = []
+        acc = Fraction(0)
         for s, lab in zip(usable, shuffled):
             rng.shuffle(lab)
-            perm_strata.append(Stratum(s.fractions, lab))
-        d = stratified_statistic(perm_strata)
-        if abs(d) >= obs_abs - eps:
+            acc += _weighted_contrast(s, lab)
+        if abs(acc) >= obs_abs:
             hits += 1
-    return observed, (1 + hits) / (1 + n_perm)
+    return PermutationResult(observed, hits, n_perm)

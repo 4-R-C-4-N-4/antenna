@@ -47,8 +47,12 @@ class Config:
             raise ConfigError("a plan needs at least one slot")
         if self.feedback not in ("none", "delayed"):
             raise ConfigError("feedback must be 'none' or 'delayed'")
-        int_in("prior_alpha", 1, 10**9)
-        int_in("prior_beta", 1, 10**9)
+        for name in ("prior_alpha", "prior_beta"):
+            v = getattr(self, name)
+            if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+                raise ConfigError(f"{name} must be a positive integer")
+        if not isinstance(self.input_modes, list):
+            raise ConfigError("input_modes must be a list")
         if not self.input_modes or any(m not in ("mouse", "space") for m in self.input_modes):
             raise ConfigError("input_modes must be a non-empty subset of ['mouse', 'space']")
         if len(set(self.input_modes)) != len(self.input_modes):

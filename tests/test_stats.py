@@ -69,20 +69,45 @@ def test_min_detectable_lean():
 
 def test_permutation_known_answer():
     # perfect separation, 3 HI and 3 LO: exactly 2 of C(6,3)=20 labellings are as extreme
-    s = Stratum([1.0, 1.0, 1.0, 0.0, 0.0, 0.0], [1, 1, 1, 0, 0, 0])
-    d, p = permutation_test([s], seed=1)
-    assert d == 1.0
-    assert 0.09 < p < 0.11
+    s = Stratum([10, 10, 10, 0, 0, 0], 10, [1, 1, 1, 0, 0, 0])
+    res = permutation_test([s], seed=1)
+    assert res.statistic == 1
+    assert 0.09 < res.p < 0.11
+    # pinned hit count for this seed: exact comparisons make it reproducible
+    again = permutation_test([s], seed=1)
+    assert again.hits == res.hits and again.p == (1 + res.hits) / 20001
+
+
+def test_permutation_exact_comparison_near_ties():
+    # codex review case: strictly less extreme relabellings must not count.
+    # One HI/one LO per stratum; contrasts -4998/9997, -1/9998, 5000/9999, 1.
+    strata = [
+        Stratum([0, 4998], 9997, [1, 0]),
+        Stratum([0, 1], 9998, [1, 0]),
+        Stratum([5000, 0], 9999, [1, 0]),
+        Stratum([1, 0], 1, [1, 0]),
+    ]
+    res = permutation_test(strata, seed=4)
+    # with 2^4 = 16 equally likely relabellings, count exactly by enumeration
+    from fractions import Fraction
+    from itertools import product
+
+    obs = abs(sum(Fraction(o[0] - o[1], 2 * s.n_bits) * (1 if True else 1) for o, s in ((s.ones, s) for s in strata)))
+    extreme = 0
+    for signs in product([1, -1], repeat=4):
+        v = abs(sum(sg * Fraction(s.ones[0] - s.ones[1], 2 * s.n_bits) for sg, s in zip(signs, strata)))
+        extreme += v >= obs
+    assert abs(res.p - extreme / 16) < 0.02
 
 
 def test_permutation_reproducible_and_null():
     rng = random.Random(4)
-    s = Stratum([rng.random() for _ in range(40)], [1] * 20 + [0] * 20)
+    s = Stratum([rng.randrange(0, 101) for _ in range(40)], 100, [1] * 20 + [0] * 20)
     a = permutation_test([s], seed=9)
     b = permutation_test([s], seed=9)
     assert a == b
-    assert a[1] > 0.01
+    assert a.p > 0.01
 
 
 def test_permutation_requires_both_arms():
-    assert permutation_test([Stratum([0.5, 0.6], [1, 1])], seed=1) is None
+    assert permutation_test([Stratum([5, 6], 10, [1, 1])], seed=1) is None

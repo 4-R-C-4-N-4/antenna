@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from antenna.clock import Clock
-from antenna.engine import ARMED, SAMPLING, SealResult, SessionController
+from antenna.engine import ARMED, SAMPLING, EngineError, SealResult, SessionController
 
 INSTRUCTIONS = {
     1: ("HI", "push the stream up"),
@@ -61,10 +61,10 @@ class HoldWindow:
         self.stop_btn = tk.Button(bar, text="Stop for now", width=12, command=self.on_stop, takefocus=0)
         self.stop_btn.pack(side="left", padx=6)
 
-        self.hold.bind("<ButtonPress-1>", lambda e: self._handle(self.c.mouse_press()))
-        self.hold.bind("<ButtonRelease-1>", lambda e: self._handle(self.c.mouse_release()))
-        self.root.bind("<KeyPress-space>", lambda e: self._handle(self.c.space_press(_etime(e))))
-        self.root.bind("<KeyRelease-space>", lambda e: self._handle(self.c.space_release(_etime(e))))
+        self.hold.bind("<ButtonPress-1>", lambda e: self._safe(self.c.mouse_press))
+        self.hold.bind("<ButtonRelease-1>", lambda e: self._safe(self.c.mouse_release))
+        self.root.bind("<KeyPress-space>", lambda e: self._safe(self.c.space_press, _etime(e)))
+        self.root.bind("<KeyRelease-space>", lambda e: self._safe(self.c.space_release, _etime(e)))
         self.root.bind("<FocusOut>", self._on_focus_out)
 
         self.c.start_sitting()
@@ -86,9 +86,13 @@ class HoldWindow:
         self.stop_btn.config(state="normal")
 
     def on_next(self) -> None:
-        if self.c.finished or self.c.machine is not None:
+        if self.c.finished or self.c.machine is not None or self.c.failed is not None:
             return
-        view = self.c.show_next()
+        try:
+            view = self.c.show_next()
+        except EngineError as exc:
+            self.status.config(text=str(exc))
+            return
         word, sub = INSTRUCTIONS[view.declared_bit] if view.condition == "target" else INSTRUCTIONS[None]
         self.instruction.config(text=word)
         self.subtitle.config(text=sub)
@@ -108,7 +112,10 @@ class HoldWindow:
 
     def on_close(self) -> None:
         if not self.c.finished:
-            self.c.stop("window_closed")
+            try:
+                self.c.stop("window_closed")
+            except EngineError:
+                pass  # left for recovery
         self._destroy()
 
     def _destroy(self) -> None:
@@ -118,20 +125,14 @@ class HoldWindow:
 
     # --- events --------------------------------------------------------------
 
-    def _on_focus_out(self, _e) -> None:
-        # FocusOut also fires when focus moves between our own widgets; only a
-        # real loss (no widget of ours has focus) counts.
-        def check() -> None:
-            if self.closed:
-                return
-            try:
-                has = self.root.focus_get() is not None
-            except (KeyError, tk.TclError):
-                has = False
-            if not has:
-                self._handle(self.c.focus_out())
-
-        self.root.after_idle(check)
+    def _on_focus_out(self, e) -> None:
+        # Bindings on the toplevel also fire for child widgets; only the
+        # toplevel losing focus counts. Our widgets never take focus
+        # (takefocus=0), so this is a real loss: abort in this same callback,
+        # before any pending sampling timer can run.
+        if e.widget is not self.root:
+            return
+        self._safe(self.c.focus_out)
 
     def _handle(self, result: SealResult | None) -> None:
         if self.closed:
@@ -142,28 +143,44 @@ class HoldWindow:
             done, total = self.c.progress
             self.progress["value"] = done
             self.hold.config(bg="#b8d8b8", text="holding...")
+            self.status.config(text="")
         elif self.c.state == ARMED:
             self.hold.config(bg="#dddddd")
         self._reschedule()
 
-    def _sealed(self, r: SealResult) -> None:
-        self.progress["value"] = self.progress["maximum"] if r.completed else self.progress["value"]
-        if self.c.finished:
-            self._between("Session complete", "All slots attempted. You can close the window.")
+    def _safe(self, fn, *args) -> None:
+        """Dispatch to the controller; a write failure closes the sitting for recovery."""
+        if self.closed:
+            return
+        try:
+            self._handle(fn(*args))
+        except EngineError as exc:
+            self._cancel()
+            self.instruction.config(text="Stopped")
+            self.status.config(text=f"{exc}")
+            self.hold.unbind("<ButtonPress-1>")
+            self.hold.unbind("<ButtonRelease-1>")
+            self.root.unbind("<KeyPress-space>")
+            self.root.unbind("<KeyRelease-space>")
             self.next_btn.config(state="disabled")
             self.stop_btn.config(state="disabled")
-            self.status.config(text="Session complete. Close the window.")
-            return
+
+    def _sealed(self, r: SealResult) -> None:
         if r.completed:
+            self.progress["value"] = self.progress["maximum"]
             msg = "Sealed."
             if r.feedback_matches is not None:
                 msg = f"Sealed. matches: {r.feedback_matches} / {r.feedback_n}"
         else:
             msg = f"Aborted ({ABORT_TEXT.get(r.reason, r.reason)}). Slot consumed."
-        self._between("Release", msg + "  Release the input, then click Next.")
-        if r.feedback_matches is not None:
-            self.root.update_idletasks()
-            self.c.revealed(r.slot)
+        self._between("Release", msg + ("" if r.last else "  Release the input, then click Next."))
+        self.root.update_idletasks()  # the result is on screen before it is recorded as revealed
+        self.c.after_display(r)
+        if r.last:
+            self.instruction.config(text="Session complete")
+            self.status.config(text=msg + "  All slots attempted. You can close the window.")
+            self.next_btn.config(state="disabled")
+            self.stop_btn.config(state="disabled")
 
     # --- timer ---------------------------------------------------------------
 
@@ -189,7 +206,7 @@ class HoldWindow:
         if token != self._token or self.closed:
             return  # stale callback
         self._after_id = None
-        self._handle(self.c.tick())
+        self._safe(self.c.tick)
 
     def run(self) -> None:
         self.root.mainloop()
