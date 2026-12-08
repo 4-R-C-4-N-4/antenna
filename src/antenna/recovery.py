@@ -11,7 +11,7 @@ from antenna.protocol import append_checkpoint
 from antenna.store import ChainLog, DataDir, LogState, chain_errors, read_log
 from antenna.verify import (
     CHECKPOINT_SCHEMAS,
-    PUBLIC_SCHEMAS,
+    public_schemas,
     VAULT_SCHEMAS,
     SchemaError,
     check_schema,
@@ -75,7 +75,7 @@ def _plan_stream(dd: DataDir, session: str, stream: str, ck: dict | None) -> _Pl
             action = "truncate"
     if not _chain_ok(recs):
         raise RecoveryRefused(f"{path.name} ({stream}): hash chain broken; nothing changed")
-    schemas = PUBLIC_SCHEMAS if stream == "public" else VAULT_SCHEMAS
+    schemas = public_schemas(recs[0]["v"]) if stream == "public" and recs else VAULT_SCHEMAS
     for r in recs:
         if r.get("session") != session:
             raise RecoveryRefused(f"{path.name} ({stream}): seq {r.get('seq')} belongs to another session")
@@ -257,6 +257,7 @@ def additive_recover(dd: DataDir, session: str, clock: Clock) -> RecoveryReport:
                 offsets_us=[],
                 source=st["source"],
                 generation=st["generation"],
+                **({"ui": None} if P[0]["v"] == 2 else {}),
             )
             terminal.add(r["slot"])
             rep.actions.append(f"slot {r['slot']}: recorded crash abort")

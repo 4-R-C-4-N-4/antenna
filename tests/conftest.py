@@ -68,27 +68,22 @@ def make_session(
     )
 
 
-def controller(dd, sid, source, clock) -> SessionController:
-    c = SessionController(dd, sid, source, clock, test_mode=True)
+def controller(dd, sid, source, clock, ui: str = "web") -> SessionController:
+    c = SessionController(dd, sid, source, clock, ui=ui, test_mode=True)
     if isinstance(source, SimulatedSenderSource):
         source.declared = lambda: c.current_declared_bit
     return c
 
 
-def complete_hold(c: SessionController, clock: FakeClock, inp: str = "mouse"):
+def complete_hold(c: SessionController, clock: FakeClock, inp: str = "pointer"):
     """Show the next slot and hold it to completion on an on-time clock."""
     c.show_next()
-    r = c.mouse_press() if inp == "mouse" else c.space_press(1000)
+    r = c.press(inp)
     while r is None:
         clock.set_ns(c.next_wakeup_ns())
         r = c.tick()
-    c.after_display(r)  # what the UI does once the result is on screen
-    if inp == "mouse":
-        c.mouse_release()
-    else:
-        c.space_release(2000)
-        clock.advance_ms(100)
-        c.tick()
+    c.after_display(r)  # what the runner does once the front end acknowledged the result
+    c.release(inp)
     return r
 
 

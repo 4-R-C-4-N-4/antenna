@@ -41,7 +41,6 @@ def plan_settings(cfg: Config, source_name: str, generation: str) -> dict:
         "hold_bits": cfg.hold_bits,
         "bits_per_second": cfg.bits_per_second,
         "max_lateness_ms": cfg.max_lateness_ms,
-        "release_settle_ms": cfg.release_settle_ms,
         "input_modes": list(cfg.input_modes),
         "feedback": cfg.feedback,
         "source": source_name,
@@ -86,7 +85,7 @@ def new_session(
     nonce = secrets.token_hex(32)
     vault = ChainLog(dd.vault_path(sid), sid, clock)
     vault.append("assignment", nonce=nonce, slots=slot_dicts)
-    public = ChainLog(dd.public_path(sid), sid, clock)
+    public = ChainLog(dd.public_path(sid), sid, clock, version=2)
     public.append(
         "plan",
         app_version=__version__,

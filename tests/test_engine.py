@@ -28,6 +28,14 @@ def step_to_next(c, clock, extra_ns=0):
     return c.tick()
 
 
+def run_to_end(c, clock, first=None):
+    r = first
+    while r is None:
+        clock.set_ns(c.next_wakeup_ns())
+        r = c.tick()
+    return r
+
+
 def test_no_bits_before_press(dd, clock):
     sid, c = setup(dd, clock)
     c.show_next()
@@ -54,16 +62,38 @@ def test_shown_written_before_any_bits(dd, clock):
     assert types.index("shown") < types.index("hold")
 
 
-def test_early_mouse_release_aborts_with_partial_bits(dd, clock):
+def test_press_reads_nothing_until_tick(dd, clock):
+    sid, c = setup(dd, clock)
+    c.show_next()
+    assert c.press("pointer") is None
+    assert c.progress[0] == 0 and c.state == SAMPLING
+    assert c.next_wakeup_ns() == clock.monotonic_ns()  # bit 0 is due at t0
+    c.tick()
+    assert c.progress[0] == 1
+
+
+def test_release_queued_with_press_aborts_with_zero_bits(dd, clock):
+    # the runner processes every queued event before reading: press then release
+    sid, c = setup(dd, clock)
+    c.show_next()
+    c.press("key")
+    r = c.release("key")
+    assert r is not None and r.reason == "release"
+    ab = records(dd, sid, "aborted")[0]
+    assert ab["n_bits"] == 0 and ab["bits"] == "" and ab["ui"] == "web"
+
+
+def test_early_release_aborts_with_partial_bits(dd, clock):
     sid, c = setup(dd, clock, hold_bits=10)
     c.show_next()
-    c.mouse_press()
+    c.press("pointer")
+    c.tick()
     step_to_next(c, clock)
     step_to_next(c, clock)
-    r = c.mouse_release()
+    r = c.release("pointer")
     assert r is not None and not r.completed and r.reason == "release"
     ab = records(dd, sid, "aborted")[0]
-    assert ab["n_bits"] == 3 and len(ab["bits"]) == 3 and ab["input"] == "mouse"
+    assert ab["n_bits"] == 3 and len(ab["bits"]) == 3 and ab["input"] == "pointer"
     assert c.next_slot == 1  # slot consumed
     assert verify_session(dd, sid).ok
 
@@ -71,129 +101,90 @@ def test_early_mouse_release_aborts_with_partial_bits(dd, clock):
 def test_release_before_last_read_aborts_after_is_ignored(dd, clock):
     sid, c = setup(dd, clock, hold_bits=3)
     c.show_next()
-    c.mouse_press()
+    c.press("pointer")
+    c.tick()  # bit 0
     step_to_next(c, clock)  # bit 1
     clock.set_ns(c.next_wakeup_ns() - 1)  # just before the last deadline
-    r = c.mouse_release()
+    r = c.release("pointer")
     assert r is not None and r.reason == "release"
     assert records(dd, sid, "aborted")[0]["n_bits"] == 2
-    # next slot: release after the last read is ignored
     clock.advance_ms(500)
     c.show_next()
-    c.mouse_press()
-    step_to_next(c, clock)
-    r = step_to_next(c, clock)
-    assert r is not None and r.completed
-    assert c.mouse_release() is None
+    r = run_to_end(c, clock, c.press("pointer"))
+    assert r.completed
+    assert c.release("pointer") is None
     assert len(records(dd, sid, "hold")) == 1
 
 
-def test_x11_autorepeat_pair_is_coalesced(dd, clock):
+def test_full_hold_with_key(dd, clock):
     sid, c = setup(dd, clock, hold_bits=4)
     c.show_next()
-    c.space_press(1000)
-    step_to_next(c, clock)
-    clock.advance_ms(5)
-    c.space_release(1030)
-    c.space_press(1030)  # same X time: auto-repeat
-    assert c.state == SAMPLING
-    r = None
-    while r is None:
-        r = step_to_next(c, clock)
-    assert r.completed and records(dd, sid, "hold")[0]["input"] == "space"
+    r = run_to_end(c, clock, c.press("key"))
+    assert r.completed
+    h = records(dd, sid, "hold")[0]
+    assert h["input"] == "key" and h["ui"] == "web"
 
 
-def test_genuine_quick_repress_aborts(dd, clock):
+def test_quick_release_and_repress_aborts(dd, clock):
     sid, c = setup(dd, clock, hold_bits=4)
     c.show_next()
-    c.space_press(1000)
-    step_to_next(c, clock)
+    c.press("key")
+    c.tick()
     clock.advance_ms(5)
-    c.space_release(1030)
-    clock.advance_ms(3)
-    r = c.space_press(1033)  # different time: real release then new press
+    r = c.release("key")
     assert r is not None and r.reason == "release"
-
-
-def test_no_reads_while_release_pending(dd, clock):
-    sid, c = setup(dd, clock, hold_bits=6, rate=20)
-    c.show_next()
-    c.space_press(1000)
-    deadline = c.next_wakeup_ns()
-    clock.set_ns(deadline - 10 * MS)
-    c.space_release(1040)  # pending; settle 30 ms
-    clock.set_ns(deadline + 5 * MS)
-    c.tick()
-    assert c.progress[0] == 1  # blocked: no read while pending
-    c.space_press(1040)  # coalesced
-    c.tick()
-    assert c.progress[0] == 2  # deferred read now happens, 5 ms late (allowed)
-
-
-def test_pending_release_across_last_deadline_then_accepted(dd, clock):
-    sid, c = setup(dd, clock, hold_bits=2)
-    c.show_next()
-    c.space_press(1000)
-    last = c.next_wakeup_ns()
-    clock.set_ns(last - 1 * MS)
-    c.space_release(1049)
-    clock.set_ns(last + 1 * MS)
-    assert c.tick() is None  # final read deferred
-    clock.set_ns(last + 40 * MS)  # settle expired
-    r = c.tick()
-    assert r is not None and r.reason == "release"
-    assert records(dd, sid, "aborted")[0]["n_bits"] == 1
-
-
-def test_pending_release_across_last_deadline_coalesced_completes(dd, clock):
-    sid, c = setup(dd, clock, hold_bits=2)
-    c.show_next()
-    c.space_press(1000)
-    last = c.next_wakeup_ns()
-    clock.set_ns(last - 1 * MS)
-    c.space_release(1049)
-    clock.set_ns(last + 2 * MS)
-    c.space_press(1049)
-    r = c.tick()
-    assert r is not None and r.completed
+    assert c.press("key") is None and c.machine is None
 
 
 def test_holding_past_completion_starts_nothing(dd, clock):
     sid, c = setup(dd, clock, hold_bits=2)
     c.show_next()
-    c.space_press(1000)
-    r = step_to_next(c, clock)
+    r = run_to_end(c, clock, c.press("key"))
     assert r.completed
     clock.advance_ms(2000)
     assert c.tick() is None and c.machine is None
     c.show_next()
-    c.space_press(None)  # Windows/macOS repeat of the key still held
+    c.press("key")  # the key is still down: a duplicate press cannot start a hold
     assert c.state == ARMED
-    c.space_release(5000)
-    clock.advance_ms(40)
-    c.tick()
-    c.space_press(6000)
+    c.release("key")
+    c.press("key")
     assert c.state == SAMPLING
 
 
-def test_after_focus_loss_space_needs_release(dd, clock):
+def test_after_focus_loss_key_needs_release_pointer_does_not(dd, clock):
     sid, c = setup(dd, clock, hold_bits=2)
     complete_hold(c, clock)
     c.focus_out()  # between slots
     c.show_next()
-    c.space_press(7000)
+    c.press("key")
     assert c.state == ARMED
-    c.space_release(7100)
-    clock.advance_ms(40)
-    c.tick()
-    c.space_press(7200)
+    c.release("key")
+    c.press("key")
+    assert c.state == SAMPLING
+    run_to_end(c, clock)
+    c.release("key")
+    c.focus_out()
+    c.show_next()
+    c.press("pointer")  # pointers do not auto-repeat: a pointer press is fresh
+    assert c.state == SAMPLING
+
+
+def test_press_before_cue_cannot_start(dd, clock):
+    sid, c = setup(dd, clock, hold_bits=2)
+    c.show_next()
+    c.press("key", can_start=False)
+    assert c.state == ARMED
+    c.press("key")  # still down: ignored
+    assert c.state == ARMED
+    c.release("key")
+    c.press("key")
     assert c.state == SAMPLING
 
 
 def test_focus_loss_aborts(dd, clock):
     sid, c = setup(dd, clock, hold_bits=5)
     c.show_next()
-    c.mouse_press()
+    c.press("pointer")
     r = c.focus_out()
     assert r.reason == "focus_lost"
     c.show_next()
@@ -206,7 +197,7 @@ def test_focus_loss_aborts(dd, clock):
 def test_close_aborts_and_ends_sitting(dd, clock):
     sid, c = setup(dd, clock, hold_bits=5)
     c.show_next()
-    c.mouse_press()
+    c.press("pointer")
     c.stop("window_closed")
     ab = records(dd, sid, "aborted")[0]
     assert ab["reason"] == "window_closed"
@@ -218,17 +209,18 @@ def test_close_aborts_and_ends_sitting(dd, clock):
 def test_lateness_over_limit_aborts_with_timing(dd, clock):
     sid, c = setup(dd, clock, hold_bits=5, rate=20)
     c.show_next()
-    c.mouse_press()
+    c.press("pointer")
+    c.tick()
     r = step_to_next(c, clock, extra_ns=41 * MS)
     assert r is not None and r.reason == "timing"
-    ab = records(dd, sid, "aborted")[0]
-    assert ab["n_bits"] == 2  # the late bit is kept
+    assert records(dd, sid, "aborted")[0]["n_bits"] == 2  # the late bit is kept
 
 
 def test_late_final_read_is_timing_abort_with_all_bits(dd, clock):
     sid, c = setup(dd, clock, hold_bits=2, rate=20)
     c.show_next()
-    c.mouse_press()
+    c.press("pointer")
+    c.tick()
     r = step_to_next(c, clock, extra_ns=45 * MS)
     assert r.reason == "timing"
     assert records(dd, sid, "aborted")[0]["n_bits"] == 2
@@ -238,16 +230,18 @@ def test_late_final_read_is_timing_abort_with_all_bits(dd, clock):
 def test_second_input_ignored_while_held(dd, clock):
     sid, c = setup(dd, clock, hold_bits=3)
     c.show_next()
-    c.mouse_press()
-    c.space_press(1)
-    c.space_release(2)
-    clock.advance_ms(40)
-    c.tick()
+    c.press("pointer")
+    c.press("key")
+    c.release("key")
     assert c.state == SAMPLING
-    r = None
-    while r is None:
-        r = step_to_next(c, clock)
-    assert r.completed and records(dd, sid, "hold")[0]["input"] == "mouse"
+    r = run_to_end(c, clock)
+    assert r.completed and records(dd, sid, "hold")[0]["input"] == "pointer"
+
+
+def test_unknown_input_rejected(dd, clock):
+    sid, c = setup(dd, clock)
+    with pytest.raises(EngineError):
+        c.press("mouse")
 
 
 def test_stale_tick_and_no_machine(dd, clock):
@@ -316,10 +310,7 @@ def test_delayed_feedback_reveal(dd, clock):
 def test_final_slot_delayed_feedback_revealed_before_session_end(dd, clock):
     sid, c = setup(dd, clock, hi=1, lo=0, baseline=0, hold_bits=3, feedback="delayed")
     c.show_next()
-    r = c.mouse_press()
-    while r is None:
-        clock.set_ns(c.next_wakeup_ns())
-        r = c.tick()
+    r = run_to_end(c, clock, c.press("pointer"))
     assert r.last and r.feedback_matches is not None
     assert not c.finished and not records(dd, sid, "session_end")  # waits for display
     c.after_display(r)
@@ -331,10 +322,7 @@ def test_final_slot_delayed_feedback_revealed_before_session_end(dd, clock):
 def test_stop_after_undisplayed_final_slot_still_finalizes(dd, clock):
     sid, c = setup(dd, clock, hi=1, lo=0, baseline=0, hold_bits=2)
     c.show_next()
-    r = c.mouse_press()
-    while r is None:
-        clock.set_ns(c.next_wakeup_ns())
-        r = c.tick()
+    r = run_to_end(c, clock, c.press("pointer"))
     c.stop("window_closed")
     assert records(dd, sid, "session_end") and verify_session(dd, sid).clean
 
@@ -344,7 +332,8 @@ def test_write_failure_fails_closed_no_second_terminal_record(dd, clock, monkeyp
 
     sid, c = setup(dd, clock, hi=1, lo=1, baseline=0, hold_bits=2)
     c.show_next()
-    c.mouse_press()
+    c.press("pointer")
+    c.tick()
     real = c.vault.append
 
     def boom(*a, **k):
@@ -355,7 +344,7 @@ def test_write_failure_fails_closed_no_second_terminal_record(dd, clock, monkeyp
     with pytest.raises(EngineError):
         c.tick()
     monkeypatch.setattr(c.vault, "append", real)
-    for call in (c.mouse_release, c.tick, lambda: c.space_press(1), c.focus_out):
+    for call in (lambda: c.release("pointer"), c.tick, lambda: c.press("key"), c.focus_out):
         with pytest.raises(EngineError):
             call()
     assert len(records(dd, sid, "hold")) == 1 and not records(dd, sid, "aborted")
@@ -391,10 +380,7 @@ def test_shown_is_durable_before_the_first_read(dd, clock):
     c.show_next()
     n_before = len(read_log(probe.path).good_records)
     assert read_log(probe.path).good_records[-1]["type"] == "shown"
-    r = c.mouse_press()
-    while r is None:
-        clock.set_ns(c.next_wakeup_ns())
-        r = c.tick()
+    run_to_end(c, clock, c.press("pointer"))
     assert probe.at_read[0] == n_before  # shown on disk before bit 0; no writes during the hold
     assert set(probe.at_read) == {n_before}
 
@@ -418,7 +404,8 @@ def test_acquisition_time_is_measured_after_the_read(dd, clock):
     c = controller(dd, sid, src, clock)
     c.start_sitting()
     c.show_next()
-    r = c.mouse_press()
+    c.press("pointer")
+    r = c.tick()
     assert r is not None and r.reason == "timing"
     ab = records(dd, sid, "aborted")[0]
     assert ab["offsets_us"] == [45_000] and ab["n_bits"] == 1

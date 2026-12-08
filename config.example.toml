@@ -9,8 +9,7 @@ kind = "os_entropy"
 hold_bits = 200            # bits per hold
 bits_per_second = 20       # 200 bits ≈ 10 s hold (1-500)
 max_lateness_ms = 40       # per-sample timing tolerance (< 1000 / bits_per_second)
-release_settle_ms = 30     # wait for an X11 auto-repeat KeyPress
-input_modes = ["mouse", "space"]
+input_modes = ["pointer", "key"]
 
 [plan]
 target_hi = 50

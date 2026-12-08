@@ -127,7 +127,7 @@ def chain_errors(state: LogState, session: str | None = None) -> list[str]:
     for i, rec in enumerate(state.records):
         if rec is None:
             return errors  # cannot continue the chain past an unparseable line
-        if rec.get("v") != SCHEMA_VERSION:
+        if rec.get("v") not in (1, 2):
             errors.append(f"seq {i}: unsupported schema version {rec.get('v')!r}")
         if rec.get("seq") != i:
             errors.append(f"line {i}: seq {rec.get('seq')!r} != {i}")
@@ -185,7 +185,7 @@ def _fsync_dir(path: Path) -> None:
 class ChainLog:
     """Appender for one chain file. Loads and validates the head on open."""
 
-    def __init__(self, path: Path, session: str, clock: Clock):
+    def __init__(self, path: Path, session: str, clock: Clock, *, version: int = SCHEMA_VERSION):
         self.path = path
         self.session = session
         self.clock = clock
@@ -194,6 +194,7 @@ class ChainLog:
         if errs:
             raise StoreError(f"{path.name}: cannot append to a damaged log: {errs[0]}")
         self.records: list[dict] = state.good_records
+        self.version = self.records[0]["v"] if self.records else version
         self.state = state
 
     @property
@@ -209,7 +210,7 @@ class ChainLog:
 
     def append(self, rtype: str, **fields) -> dict:
         rec = {
-            "v": SCHEMA_VERSION,
+            "v": self.version,
             "type": rtype,
             "session": self.session,
             "seq": self.next_seq,

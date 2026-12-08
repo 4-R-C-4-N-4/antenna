@@ -1,9 +1,10 @@
-"""Hold engine (spec sections 8, 21.4, 21.5). Never imports tkinter.
+"""Hold engine (spec sections 8, 21.4, 21.5). Never imports a front end.
 
 Three layers, all driven by explicit calls so tests can script them:
 
-- ``SpaceFilter`` turns raw Space key events into accepted press/release
-  events, coalescing X11 auto-repeat release/press pairs.
+- ``InputState`` tracks which inputs are down, so a hold only starts from a
+  fresh press. Front ends deliver clean press/release events (repeats are
+  dropped before they reach the engine).
 - ``HoldMachine`` runs one slot: ARMED -> SAMPLING -> DONE.
 - ``SessionController`` sequences slots and writes all records. It does file
   I/O only between holds, never between an accepted press and completion.
@@ -26,6 +27,8 @@ ARMED = "armed"
 SAMPLING = "sampling"
 DONE = "done"
 
+INPUTS = ("key", "pointer")
+UIS = ("web", "term")
 ABORT_REASONS = ("release", "focus_lost", "window_closed", "timing", "crash")
 
 
@@ -33,64 +36,33 @@ class EngineError(RuntimeError):
     pass
 
 
-class SpaceFilter:
-    """Raw Space events -> accepted events ("press" / "release").
+class InputState:
+    """Which inputs are physically down, as far as accepted events tell us.
 
-    A raw release becomes *pending*. A raw press with the same X event time
-    within the settle window is X11 auto-repeat: both are discarded. A press
-    with a different time, or the settle timer expiring, accepts the release.
-    A press while the key is already down (and nothing pending) is a
-    Windows/macOS auto-repeat or a key held since an earlier slot: ignored.
+    A press while that input is down is ignored (it cannot start a hold).
+    After a focus loss the key is treated as down until a release is seen:
+    we cannot observe the keyboard while unfocused. A pointer press is
+    inherently fresh (pointers do not auto-repeat), so focus loss does not
+    latch it.
     """
 
-    def __init__(self, settle_ms: int, clock: Clock):
-        self.settle_ns = settle_ms * NS_PER_MS
-        self.clock = clock
-        self.down = False
-        self.pending_event_time: int | None = None
-        self.pending_at: int | None = None
+    def __init__(self) -> None:
+        self.down: set[str] = set()
 
-    @property
-    def pending(self) -> bool:
-        return self.pending_at is not None
+    def press(self, inp: str) -> bool:
+        if inp in self.down:
+            return False
+        self.down.add(inp)
+        return True
 
-    def settle_deadline_ns(self) -> int | None:
-        return None if self.pending_at is None else self.pending_at + self.settle_ns
-
-    def raw_release(self, event_time: int | None) -> list[str]:
-        if self.pending or not self.down:
-            return []
-        self.pending_event_time = event_time
-        self.pending_at = self.clock.monotonic_ns()
-        return []
-
-    def raw_press(self, event_time: int | None) -> list[str]:
-        if self.pending:
-            same = event_time is not None and event_time == self.pending_event_time
-            within = self.clock.monotonic_ns() < self.settle_deadline_ns()
-            self.pending_event_time = self.pending_at = None
-            if same and within:
-                return []  # X11 auto-repeat pair; key still down
-            # genuine release followed by a new press
-            self.down = True
-            return ["release", "press"]
-        if self.down:
-            return []
-        self.down = True
-        return ["press"]
-
-    def poll(self) -> list[str]:
-        if self.pending and self.clock.monotonic_ns() >= self.settle_deadline_ns():
-            self.pending_event_time = self.pending_at = None
-            self.down = False
-            return ["release"]
-        return []
+    def release(self, inp: str) -> bool:
+        if inp not in self.down:
+            return False
+        self.down.discard(inp)
+        return True
 
     def focus_lost(self) -> None:
-        # We cannot observe the key while unfocused: treat it as down until a
-        # release is seen, so a key held across focus loss cannot start a hold.
-        self.down = True
-        self.pending_event_time = self.pending_at = None
+        self.down.add("key")
 
 
 @dataclass
@@ -117,7 +89,6 @@ class HoldMachine:
         bits_per_second: int,
         max_lateness_ms: int,
         input_modes: list[str],
-        space: SpaceFilter,
     ):
         self.source = source
         self.clock = clock
@@ -125,7 +96,6 @@ class HoldMachine:
         self.rate = bits_per_second
         self.max_lateness_ns = max_lateness_ms * NS_PER_MS
         self.input_modes = list(input_modes)
-        self.space = space
         self.state = ARMED
         self.owner: str | None = None
         self.t0: int | None = None
@@ -142,15 +112,9 @@ class HoldMachine:
         assert self.t0 is not None
         return self.t0 + (i * NS_PER_S) // self.rate
 
-    @property
-    def blocked(self) -> bool:
-        return self.owner == "space" and self.space.pending
-
     def next_wakeup_ns(self) -> int | None:
         if self.state != SAMPLING:
             return None
-        if self.blocked:
-            return self.space.settle_deadline_ns()
         return self.deadline_ns(len(self.bits))
 
     # --- events --------------------------------------------------------
@@ -162,7 +126,8 @@ class HoldMachine:
         self.t0 = self.clock.monotonic_ns()
         self.started_at = utc_iso(self.clock.utc_now())
         self.state = SAMPLING
-        self._read()  # bit 0 is read in the press handler
+        # bit 0 is due at t0; it is read by the next tick, after the runner has
+        # processed every event already queued (a queued release wins)
 
     def release(self, inp: str) -> None:
         if self.state == SAMPLING and inp == self.owner:
@@ -177,8 +142,8 @@ class HoldMachine:
             self._finish(False, "window_closed")
 
     def tick(self) -> None:
-        """Read the next bit if it is due and no release is pending."""
-        if self.state != SAMPLING or self.blocked:
+        """Read the next bit if it is due."""
+        if self.state != SAMPLING:
             return
         if self.clock.monotonic_ns() < self.deadline_ns(len(self.bits)):
             return
@@ -237,7 +202,19 @@ class SessionController:
     """Runs one sitting of a session. Caller holds the data lock and has run
     verification and additive recovery first."""
 
-    def __init__(self, dd: DataDir, session: str, source: BitSource, clock: Clock, *, test_mode: bool = False):
+    def __init__(
+        self,
+        dd: DataDir,
+        session: str,
+        source: BitSource,
+        clock: Clock,
+        *,
+        ui: str = "web",
+        test_mode: bool = False,
+    ):
+        if ui not in UIS:
+            raise EngineError(f"unknown front end {ui!r}")
+        self.ui = ui
         if not source.experimental and not test_mode:
             raise EngineError(f"source {source.name!r} is not experimental; refused outside test mode")
         self.dd = dd
@@ -266,7 +243,7 @@ class SessionController:
         shown = sum(1 for r in pub if r["type"] == "shown")
         if shown != self.next_slot or self._sitting_open(pub):
             raise EngineError("session needs recovery before a new sitting")
-        self.space = SpaceFilter(self.settings["release_settle_ms"], clock)
+        self.inputs = InputState()
         self.machine: HoldMachine | None = None
         self.current: Slot | None = None
         self.in_sitting = False
@@ -331,42 +308,40 @@ class SessionController:
             bits_per_second=self.settings["bits_per_second"],
             max_lateness_ms=self.settings["max_lateness_ms"],
             input_modes=self.settings["input_modes"],
-            space=self.space,
         )
         return SlotView(slot.slot, self.total, slot.condition, slot.declared_bit)
 
-    def mouse_press(self) -> SealResult | None:
+    def press(self, inp: str, *, can_start: bool = True) -> SealResult | None:
+        """An accepted press of `inp` ("key" or "pointer"), repeats already dropped.
+
+        `can_start` is False when the press was made before the current cue was
+        on screen; it still marks the input as down but cannot start a hold.
+        """
         self._check_usable()
+        if inp not in INPUTS:
+            raise EngineError(f"unknown input {inp!r}")
+        if self.inputs.press(inp) and can_start and self.machine:
+            self.machine.press(inp)
+        return self._after_event()
+
+    def release(self, inp: str) -> SealResult | None:
+        self._check_usable()
+        if inp not in INPUTS:
+            raise EngineError(f"unknown input {inp!r}")
+        self.inputs.release(inp)
         if self.machine:
-            self.machine.press("mouse")
-        return self._after_event()
-
-    def mouse_release(self) -> SealResult | None:
-        self._check_usable()
-        if self.machine:
-            self.machine.release("mouse")
-        return self._after_event()
-
-    def space_press(self, event_time: int | None) -> SealResult | None:
-        self._check_usable()
-        self._dispatch_space(self.space.raw_press(event_time))
-        return self._after_event()
-
-    def space_release(self, event_time: int | None) -> SealResult | None:
-        self._check_usable()
-        self._dispatch_space(self.space.raw_release(event_time))
+            self.machine.release(inp)
         return self._after_event()
 
     def focus_out(self) -> SealResult | None:
         self._check_usable()
-        self.space.focus_lost()
+        self.inputs.focus_lost()
         if self.machine:
             self.machine.focus_out()
         return self._after_event()
 
     def tick(self) -> SealResult | None:
         self._check_usable()
-        self._dispatch_space(self.space.poll())
         if self.machine:
             self.machine.tick()
         return self._after_event()
@@ -374,15 +349,7 @@ class SessionController:
     def next_wakeup_ns(self) -> int | None:
         if self.failed is not None:
             return None
-        cands = []
-        if self.machine is not None:
-            w = self.machine.next_wakeup_ns()
-            if w is not None:
-                cands.append(w)
-        s = self.space.settle_deadline_ns()
-        if s is not None:
-            cands.append(s)
-        return min(cands) if cands else None
+        return None if self.machine is None else self.machine.next_wakeup_ns()
 
     @property
     def state(self) -> str | None:
@@ -394,14 +361,21 @@ class SessionController:
             return (0, self.settings["hold_bits"])
         return (len(self.machine.bits), self.machine.hold_bits)
 
-    def after_display(self, result: SealResult) -> None:
-        """Called once the UI has shown a sealed result: records the reveal for
-        delayed feedback, then finalizes the session if this was the last slot."""
+    def after_display(self, result: SealResult, *, displayed: bool = True) -> None:
+        """Called once the front end has acknowledged showing a sealed result:
+        records the reveal for delayed feedback (only if it was displayed), then
+        finalizes the session if this was the last slot."""
+        self._check_usable()
+        if displayed:
+            self.record_disclosure(result)
+        if result.last and self._pending_final:
+            self._complete()
+
+    def record_disclosure(self, result: SealResult) -> None:
+        """Audit delayed feedback before it leaves the process."""
         self._check_usable()
         if result.feedback_matches is not None:
             self._persist(self.public.append, "reveal", slot=result.slot)
-        if result.last and self._pending_final:
-            self._complete()
 
     def stop(self, reason: str) -> None:
         """End the sitting ('user_stop' or 'window_closed'). Raises EngineError on a
@@ -421,15 +395,6 @@ class SessionController:
 
     # --- internals -----------------------------------------------------
 
-    def _dispatch_space(self, events: list[str]) -> None:
-        for ev in events:
-            if self.machine is None:
-                continue
-            if ev == "press":
-                self.machine.press("space")
-            elif ev == "release":
-                self.machine.release("space")
-
     def _after_event(self) -> SealResult | None:
         m = self.machine
         if m is None or m.state != DONE or m.outcome is None:
@@ -448,6 +413,7 @@ class SessionController:
                 self.public.append,
                 "hold",
                 slot=slot.slot,
+                ui=self.ui,
                 input=out.input,
                 started_at=out.started_at,
                 ended_at=out.ended_at,
@@ -482,6 +448,7 @@ class SessionController:
                 "aborted",
                 slot=slot.slot,
                 reason=out.reason,
+                ui=self.ui,
                 input=out.input,
                 started_at=out.started_at,
                 n_bits=len(out.bits),
@@ -530,7 +497,9 @@ __all__ = [
     "SealResult",
     "SessionController",
     "SlotView",
-    "SpaceFilter",
+    "InputState",
+    "INPUTS",
+    "UIS",
     "StoreError",
     "session_end_fields",
 ]

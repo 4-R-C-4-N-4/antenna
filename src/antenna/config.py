@@ -20,8 +20,7 @@ class Config:
     hold_bits: int = 200
     bits_per_second: int = 20
     max_lateness_ms: int = 40
-    release_settle_ms: int = 30
-    input_modes: list[str] = field(default_factory=lambda: ["mouse", "space"])
+    input_modes: list[str] = field(default_factory=lambda: ["key", "pointer"])
     target_hi: int = 50
     target_lo: int = 50
     baseline: int = 20
@@ -43,7 +42,6 @@ class Config:
         int_in("bits_per_second", 1, 500)
         period_ms = 1000 // self.bits_per_second
         int_in("max_lateness_ms", 1, period_ms - 1)
-        int_in("release_settle_ms", 1, 200)
         for n in ("target_hi", "target_lo", "baseline"):
             int_in(n, 0, 10_000)
         if self.target_hi + self.target_lo + self.baseline < 1:
@@ -54,8 +52,8 @@ class Config:
             int_in(name, 1, MAX_PRIOR)
         if not isinstance(self.input_modes, list):
             raise ConfigError("input_modes must be a list")
-        if not self.input_modes or any(m not in ("mouse", "space") for m in self.input_modes):
-            raise ConfigError("input_modes must be a non-empty subset of ['mouse', 'space']")
+        if not self.input_modes or any(m not in ("key", "pointer") for m in self.input_modes):
+            raise ConfigError("input_modes must be a non-empty subset of ['key', 'pointer']")
         if len(set(self.input_modes)) != len(self.input_modes):
             raise ConfigError("input_modes has duplicates")
         return self
@@ -66,7 +64,6 @@ _MAP = {
     ("hold", "hold_bits"): "hold_bits",
     ("hold", "bits_per_second"): "bits_per_second",
     ("hold", "max_lateness_ms"): "max_lateness_ms",
-    ("hold", "release_settle_ms"): "release_settle_ms",
     ("hold", "input_modes"): "input_modes",
     ("plan", "target_hi"): "target_hi",
     ("plan", "target_lo"): "target_lo",
@@ -97,6 +94,13 @@ def load_config(path: Path | None) -> Config:
         if not isinstance(values, dict):
             raise ConfigError(f"[{section}] must be a table")
         for key, value in values.items():
+            if (section, key) == ("hold", "release_settle_ms"):
+                # Tk-only debounce; accepted for existing configurations.
+                if type(value) is not int or not 1 <= value <= 200:
+                    raise ConfigError("hold.release_settle_ms must be an integer in 1..200")
+                continue
+            if (section, key) == ("hold", "input_modes") and isinstance(value, list):
+                value = ["pointer" if mode == "mouse" else "key" if mode == "space" else mode for mode in value]
             attr = _MAP.get((section, key))
             if attr is None:
                 raise ConfigError(f"unknown config key {section}.{key}")

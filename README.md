@@ -15,14 +15,14 @@ bits alone. If there is no signal, it says so.
 
 ## Phase 0: measurement
 
-Requires Python 3.12+ with Tk and a graphical display. No runtime
-dependencies.
+Requires Python 3.12+. The default sitting UI opens in a browser;
+there is no Tk or separate frontend install. Install the CLI from this
+checkout with `uv tool install --python 3.12 .`.
 
 ```sh
-uv venv --python 3.12 && uv pip install -e '.[dev]'
-antenna doctor                         # Python, Tk, data dir, lock
+antenna doctor                         # Python, packaged page, loopback, data dir, lock
 antenna plan new                       # 50 HI + 50 LO + 20 baseline slots, feedback none
-antenna session run <session-id>       # one sitting in the hold window; resume any time
+antenna session run <session-id>       # one sitting in your browser; resume with the same command
 antenna analyze                        # outcomes appear once a session is complete
 antenna analyze <session-id> --peek    # look early (recorded in the log, labels it exploratory)
 antenna verify-log                     # hash chains, checkpoints, record rules
@@ -30,11 +30,19 @@ antenna calibrate --until YYYY-MM-DD   # freeze a channel model from complete se
 antenna recover <session-id>           # after a crash or a torn write
 ```
 
-How a sitting works: the window shows HI, LO or BASELINE (assigned in
-advance by the plan, committed with a secret nonce). Press and hold the
-button or Space; bits are sampled only while you hold, 20 per second, and
-you never see them during the hold. Release early and the slot is aborted
-and consumed. Click Next for the following slot, or Stop for now.
+Click Next (or press Enter) to see the assigned cue: HI, LO or BASELINE.
+Hold Space or press and hold the page. Bits are sampled only while you
+hold, at 20 per second by default. The line shows progress, not outcomes.
+Release early and the slot is used. Between slots, choose Stop for now
+(or press Esc) to save your place.
+
+On a headless POSIX machine, use `antenna session run <session-id> --ui term`
+in a terminal that supports kitty keyboard event reporting. Other
+terminals can use the browser over SSH: run `antenna session run <session-id>
+--no-browser --port 8765` on the host, forward the port with
+`ssh -L 8765:127.0.0.1:8765 <host>`, then open the printed URL locally.
+Keep the per-sitting URL private. Tk-era logs still verify and analyze;
+create a new plan instead of resuming an unfinished Tk-era sitting.
 
 Data lives in `./data` (`--data-dir` to change): public logs in
 `sessions/`, the sealed assignments and scores in `vault/`, and
@@ -43,6 +51,6 @@ Data lives in `./data` (`--data-dir` to change): public logs in
 ## Tests
 
 ```sh
-.venv/bin/python -m pytest              # Tk tests skip without a display
-xvfb-run -a .venv/bin/python -m pytest  # includes the window and real X11 key tests
+uv venv --python 3.12 && uv pip install -e '.[dev]'
+.venv/bin/python -m pytest
 ```

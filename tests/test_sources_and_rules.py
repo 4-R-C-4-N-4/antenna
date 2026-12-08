@@ -42,28 +42,31 @@ def _imports(tree) -> set[str]:
     return out
 
 
-def test_only_ui_and_doctor_import_tkinter():
+def test_no_gui_toolkit_and_ui_free_engine():
+    mods = dict(_modules())
+    for name, tree in mods.items():
+        assert "tkinter" not in _imports(tree), name
+    for name in ("engine", "runner", "store", "verify", "recovery", "analysis", "channel"):
+        assert not (_imports(mods[name]) & {"http", "socket", "termios", "tty", "select"}), name
+
+
+def test_network_only_in_web_and_doctor():
     for name, tree in _modules():
-        if "tkinter" in _imports(tree):
-            assert name in ("ui_hold", "cli"), name
-
-
-def test_engine_is_tk_free():
-    tree = dict(_modules())["engine"]
-    assert "tkinter" not in _imports(tree)
-
-
-def test_no_network_in_phase0():
-    for name, tree in _modules():
-        assert not (_imports(tree) & {"socket", "urllib", "http", "requests"}), name
+        net = _imports(tree) & {"socket", "urllib", "http", "requests", "webbrowser"}
+        if net:
+            assert name in ("web", "cli"), (name, net)
+    # web.py listens on loopback only
+    src = (SRC / "web.py").read_text()
+    assert '("127.0.0.1", port)' in src and "0.0.0.0" not in src
 
 
 WRITE_ATTRS = {"write_bytes", "write_text", "truncate", "unlink", "rename", "write_new_file", "append_raw"}
 
 
 def test_only_store_writes_files():
+    # web.py writes one private launch file outside the data dir (spec 21.9)
     for name, tree in _modules():
-        if name == "store":
+        if name in ("store", "web"):
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):

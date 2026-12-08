@@ -87,7 +87,8 @@ PUBLIC_SCHEMAS = {
     "shown": {"slot": _nonneg, "condition": lambda v: v in ("target", "baseline")},
     "hold": {
         "slot": _nonneg,
-        "input": lambda v: v in ("mouse", "space"),
+        "ui": lambda v: v in ("web", "term"),
+        "input": lambda v: v in ("key", "pointer"),
         "started_at": _iso,
         "ended_at": _iso,
         "n_bits": _nonneg,
@@ -100,7 +101,8 @@ PUBLIC_SCHEMAS = {
     "aborted": {
         "slot": _nonneg,
         "reason": lambda v: v in ABORT_REASONS,
-        "input": lambda v: v is None or v in ("mouse", "space"),
+        "ui": lambda v: v is None or v in ("web", "term"),
+        "input": lambda v: v is None or v in ("key", "pointer"),
         "started_at": _iso_or_none,
         "n_bits": _nonneg,
         "bits": _bits,
@@ -141,14 +143,30 @@ SETTINGS_SCHEMA = {
     "hold_bits": lambda v: _int(v) and 1 <= v <= 10_000,
     "bits_per_second": lambda v: _int(v) and 1 <= v <= 500,
     "max_lateness_ms": lambda v: _int(v) and v >= 1,
-    "release_settle_ms": lambda v: _int(v) and 1 <= v <= 200,
-    "input_modes": lambda v: isinstance(v, list) and len(v) > 0 and all(m in ("mouse", "space") for m in v),
+    "input_modes": lambda v: isinstance(v, list)
+    and len(v) > 0
+    and len(set(v)) == len(v)
+    and all(m in ("key", "pointer") for m in v),
     "feedback": lambda v: v in ("none", "delayed"),
     "source": _str,
     "generation": _str,
     "channel": lambda v: v == "explicit",
     "mental_mode": lambda v: v is None,
 }
+
+
+def public_schemas(version: int) -> dict:
+    if version == 2:
+        return PUBLIC_SCHEMAS
+    legacy = dict(PUBLIC_SCHEMAS)
+    for kind in ("hold", "aborted"):
+        fields = dict(legacy[kind])
+        del fields["ui"]
+        fields["input"] = (lambda v: v in ("mouse", "space")) if kind == "hold" else (
+            lambda v: v is None or v in ("mouse", "space")
+        )
+        legacy[kind] = fields
+    return legacy
 
 
 def check_schema(rec: dict, schemas: dict, where: str, *, redact: bool = False) -> None:
@@ -300,7 +318,9 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
 
     # --- schemas -------------------------------------------------------------
     for r in P:
-        check_schema(r, PUBLIC_SCHEMAS, f"public seq {r['seq']}")
+        if r["v"] != P[0]["v"]:
+            raise SchemaError("public log mixes schema versions")
+        check_schema(r, public_schemas(r["v"]), f"public seq {r['seq']}")
     for r in V:
         check_schema(r, VAULT_SCHEMAS, f"vault seq {r['seq']}", redact=True)
 
@@ -313,9 +333,14 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
         chk.errors.append("vault seq 0 is not an assignment")
         return
     st = plan["settings"]
+    settings_schema = SETTINGS_SCHEMA if plan["v"] == 2 else {
+        **SETTINGS_SCHEMA,
+        "input_modes": lambda v: isinstance(v, list) and bool(v) and all(m in ("mouse", "space") for m in v),
+        "release_settle_ms": lambda v: _int(v) and 1 <= v <= 200,
+    }
     if (
-        set(st) != set(SETTINGS_SCHEMA)
-        or not all(ok(st[k]) for k, ok in SETTINGS_SCHEMA.items())
+        set(st) != set(settings_schema)
+        or not all(ok(st[k]) for k, ok in settings_schema.items())
         or st["max_lateness_ms"] > 1000 // st["bits_per_second"] - 1
     ):
         chk.errors.append("plan settings malformed or out of bounds")
@@ -404,6 +429,10 @@ def _verify(dd: DataDir, session: str, chk: SessionCheck) -> None:
                 chk.errors += [f"{where}: {e}" for e in _timing_ok(r, st["bits_per_second"], st["max_lateness_ms"])]
             if t == "hold" and r["input"] not in st["input_modes"]:
                 chk.errors.append(f"{where}: input {r['input']!r} not enabled")
+            if r["input"] == "pointer" and r.get("ui") == "term":
+                chk.errors.append(f"{where}: the terminal front end has no pointer input")
+            if t == "aborted" and r["v"] == 2 and (r["reason"] == "crash") != (r["ui"] is None):
+                chk.errors.append(f"{where}: ui must be null exactly for crash aborts")
             terminal[r["slot"]] = r
             pending_shown = None
         elif t == "reveal":

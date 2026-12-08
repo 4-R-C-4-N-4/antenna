@@ -37,8 +37,11 @@ def _parser() -> argparse.ArgumentParser:
 
     sess = sub.add_parser("session", help="sessions")
     sess_sub = sess.add_subparsers(dest="session_cmd", required=True)
-    sr = sess_sub.add_parser("run", help="run one sitting in the hold window")
+    sr = sess_sub.add_parser("run", help="run one sitting (browser page, or this terminal with --ui term)")
     sr.add_argument("session_id")
+    sr.add_argument("--ui", choices=["web", "term"], default="web", help="front end (default web)")
+    sr.add_argument("--port", type=int, default=0, help="web: loopback port (default: any free port)")
+    sr.add_argument("--no-browser", action="store_true", help="web: print the URL instead of opening a browser")
 
     an = sub.add_parser("analyze", help="reports")
     an.add_argument("session_ids", nargs="*")
@@ -90,7 +93,7 @@ def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
     if args.cmd == "plan":
         return cmd_plan_new(args, cfg, dd, clock)
     if args.cmd == "session":
-        return cmd_session_run(args.session_id, dd, clock)
+        return cmd_session_run(args, dd, clock)
     if args.cmd == "analyze":
         return cmd_analyze(args, dd, clock)
     if args.cmd == "calibrate":
@@ -111,18 +114,24 @@ def cmd_doctor(dd: DataDir, entropy_check: bool) -> int:
     ui_term.check_line("python >= 3.12", py_ok, sys.version.split()[0])
     ok &= py_ok
     try:
-        import tkinter
+        from antenna.web import page_bytes
 
-        root = tkinter.Tk()
-        ws = root.tk.call("tk", "windowingsystem")
-        root.destroy()
-        ui_term.check_line("tkinter + display", True, f"Tk {tkinter.TkVersion}, windowing system {ws}")
-        if ws == "x11":
-            ui_term.info("       note: on X11, Space auto-repeat handling relies on paired event times;"
-                         " if the manual checklist fails, set hold.input_modes = [\"mouse\"]")
-    except Exception as exc:  # noqa: BLE001 - report any Tk failure
-        ui_term.check_line("tkinter + display", False, str(exc))
+        ok_page = b"antenna" in page_bytes()
+        ui_term.check_line("web page packaged", ok_page)
+        ok &= ok_page
+    except Exception as exc:  # noqa: BLE001
+        ui_term.check_line("web page packaged", False, str(exc))
         ok = False
+    try:
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+        ui_term.check_line("loopback socket", True)
+    except OSError as exc:
+        ui_term.check_line("loopback socket", False, str(exc))
+        ok = False
+    ui_term.info(f"[info] terminal front end: {_term_support()}")
     try:
         with dd.lock():
             ui_term.check_line("data lock free", True)
@@ -145,6 +154,22 @@ def cmd_doctor(dd: DataDir, entropy_check: bool) -> int:
         except Exception as exc:  # noqa: BLE001 - informational only
             ui_term.info(f"[info] OS entropy balance check could not run: {exc} (informational only)")
     return EXIT_OK if ok else EXIT_USAGE
+
+
+def _term_support() -> str:
+    if sys.platform == "win32":
+        return "not available on Windows (use the web front end)"
+    from antenna.tui import TermFrontEnd, Unsupported
+
+    fe = TermFrontEnd()
+    try:
+        fe.enter()
+    except Unsupported as exc:
+        return f"unavailable here ({exc})"
+    except Exception as exc:  # noqa: BLE001
+        return f"unavailable here ({exc})"
+    fe.exit()
+    return "available (kitty keyboard protocol detected)"
 
 
 def cmd_plan_new(args, cfg: Config, dd: DataDir, clock) -> int:
@@ -182,12 +207,13 @@ def _checkpoints_damaged(dd: DataDir) -> bool:
     return False
 
 
-def cmd_session_run(sid: str, dd: DataDir, clock) -> int:
+def cmd_session_run(args, dd: DataDir, clock) -> int:
     from antenna.engine import EngineError, SessionController
     from antenna.recovery import RecoveryRefused, additive_recover
     from antenna.sources import OsEntropySource
     from antenna.verify import verify_session
 
+    sid = args.session_id
     if not dd.public_path(sid).exists():
         ui_term.err(f"no such session: {sid}")
         return EXIT_USAGE
@@ -209,29 +235,120 @@ def cmd_session_run(sid: str, dd: DataDir, clock) -> int:
         for a in rep.actions:
             ui_term.info(f"recovered: {a}")
     try:
-        controller = SessionController(dd, sid, OsEntropySource(), clock)
+        controller = SessionController(dd, sid, OsEntropySource(), clock, ui=args.ui)
     except (EngineError, StoreError) as exc:
         ui_term.err(str(exc))
         return EXIT_USAGE
     if controller.finished:
         ui_term.info(f"session {sid} is already complete")
         return EXIT_OK
-    from antenna.ui_hold import HoldWindow
-
-    try:
-        win = HoldWindow(controller, clock)
-    except EngineError as exc:
-        ui_term.err(f"could not start the sitting: {exc}")
-        ui_term.err(f"run `antenna recover {sid}` before the next sitting")
-        return EXIT_VERIFY
-    win.run()
+    if controller.plan["v"] == 1:
+        ui_term.err("Tk-era sessions can be verified and analyzed, but cannot resume; create a new plan")
+        return EXIT_USAGE
+    supported = {"web": {"key", "pointer"}, "term": {"key"}}[args.ui]
+    if not supported & set(controller.settings["input_modes"]):
+        ui_term.err(f"this plan's inputs {controller.settings['input_modes']} cannot be used with --ui {args.ui}")
+        return EXIT_USAGE
+    reason = _run_web(args, controller, clock) if args.ui == "web" else _run_term(controller, clock)
+    if reason is None:
+        return EXIT_USAGE
     if controller.failed is not None:
         ui_term.err(f"the sitting stopped on a write failure: {controller.failed!r}")
         ui_term.err(f"run `antenna recover {sid}` before the next sitting")
         return EXIT_VERIFY
     done = len([r for r in controller.public.records if r["type"] in ("hold", "aborted")])
-    ui_term.info(f"sitting ended: {done}/{controller.total} slots attempted")
+    ui_term.info(f"sitting ended ({reason}): {done}/{controller.total} slots attempted")
     return EXIT_OK
+
+
+def _run_web(args, controller, clock) -> str | None:
+    import webbrowser
+
+    from antenna.runner import Runner
+    from antenna.web import LIVENESS_S, WebFrontEnd
+
+    try:
+        fe = WebFrontEnd(port=args.port)
+    except OSError as exc:
+        ui_term.err(f"cannot listen on 127.0.0.1:{args.port}: {exc.strerror or exc}")
+        return None
+    runner = Runner(controller, clock, fe.render, liveness_s=LIVENESS_S)
+    fe.attach(runner)
+    fe.start()
+    try:
+        opened = False
+        if not args.no_browser:
+            launch = fe.launch_file()
+            opened = webbrowser.open(launch.as_uri())
+        if opened:
+            ui_term.info("opened the hold page in your browser (Ctrl-C here, or esc on the page, to stop)")
+        else:
+            ui_term.info(f"open this in a browser on this machine:\n  {fe.url}")
+            ui_term.info(f"over SSH: ssh -L {fe.port}:127.0.0.1:{fe.port} <host>, then open the same URL locally")
+        try:
+            connected = fe.connected.wait(60.0)
+        except KeyboardInterrupt:
+            connected = False
+        if not connected:
+            ui_term.err("no browser connected; nothing was recorded")
+            return None
+        with _interrupts_to(runner):
+            return runner.run()
+    finally:
+        fe.close()
+
+
+class _interrupts_to:
+    """Ctrl-C, SIGTERM and SIGHUP end the sitting cleanly through the runner
+    instead of raising in the middle of a log write."""
+
+    def __init__(self, runner):
+        self.runner = runner
+        self.old: dict = {}
+
+    def __enter__(self):
+        import signal
+
+        def handler(signum, frame):
+            self.runner.interrupted = True
+
+        for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+            if sig is not None:
+                try:
+                    self.old[sig] = signal.signal(sig, handler)
+                except (ValueError, OSError):
+                    pass
+        return self
+
+    def __exit__(self, *exc):
+        import signal
+
+        for sig, h in self.old.items():
+            signal.signal(sig, h)
+
+
+def _run_term(controller, clock) -> str | None:
+    from antenna.runner import Runner
+    from antenna.tui import TermFrontEnd, Unsupported
+
+    if sys.platform == "win32":
+        ui_term.err("--ui term is POSIX only; use the web front end on Windows")
+        return None
+    fe = TermFrontEnd()
+    try:
+        fe.enter()
+    except Unsupported as exc:
+        ui_term.err(f"{exc}. Use a terminal with the kitty keyboard protocol (kitty, foot, WezTerm, "
+                    "Ghostty, recent iTerm2) or --ui web.")
+        return None
+    runner = Runner(controller, clock, fe.render, arm_hint="hold space")
+    fe.attach(runner)
+    try:
+        with _interrupts_to(runner):
+            fe.start(install_signals=False)
+            return runner.run()
+    finally:
+        fe.exit()
 
 
 def cmd_analyze(args, dd: DataDir, clock) -> int:

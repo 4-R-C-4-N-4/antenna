@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>antenna</title>
+<style>
+  :root { color-scheme:dark; --bg:#0e0e10; --word:#e2e2e6; --hold:#ffffff; --dim:#a6a6af; --faint:#898993; --line:#b6b6bf; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--dim); overflow:hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    user-select:none; -webkit-user-select:none; }
+  #surface { position:fixed; inset:0; display:grid; place-items:center; touch-action:none; }
+  #cue { text-align:center; padding:1rem; }
+  #word { margin:0; line-height:1; font-weight:700; font-size:clamp(1.8rem, min(15vw, 20vh), 10rem);
+    letter-spacing:0.04em; color:var(--dim); }
+  #sub, #status, #hint { margin:0.6rem 0 0; font-size:clamp(1rem, 3vh, 1.5rem); }
+  #hint, #count { color:var(--faint); }
+  #count { position:absolute; right:1rem; top:1rem; font-size:1rem; }
+  #controls { position:fixed; inset:auto 0 0; display:flex; justify-content:center; gap:0.75rem; padding:0.75rem; }
+  #controls[hidden] { display:none; }
+  button { font:inherit; color:var(--word); background:transparent; border:1px solid #585860;
+    border-radius:0.25rem; min-height:44px; padding:0.4rem 0.9rem; cursor:pointer; }
+  button:focus-visible { outline:2px solid var(--hold); outline-offset:3px; }
+  body.armed #surface { cursor:pointer; }
+  body.holding #hint { visibility:hidden; }
+  #bar { position:absolute; left:0; bottom:0; height:max(2px, 0.5vh); width:0; background:var(--line); }
+  body.armed #word { color:var(--word); }
+  body.holding #word { color:var(--hold); }
+  body.sealed #word { color:var(--faint); }
+</style>
+</head>
+<body class="ready">
+<main id="surface">
+  <div id="count"></div>
+  <div id="cue">
+    <h1 id="word"></h1>
+    <p id="sub"></p>
+    <p id="status" role="status">Connecting…</p>
+    <p id="hint"></p>
+  </div>
+  <div id="bar" aria-hidden="true"></div>
+</main>
+<nav id="controls" aria-label="Sitting controls" hidden>
+  <button id="next" type="button">Next</button>
+  <button id="stop" type="button">Stop for now</button>
+</nav>
+<script>
+"use strict";
+(function () {
+  const token = location.hash.slice(1);
+  history.replaceState(null, "", location.pathname);   // keep the token out of the address bar
+  const $ = (id) => document.getElementById(id);
+  let client = null, ended = false, lost = false;
+  let rendered = 0;        // seq of the last view actually painted
+  let armed = 0, latest = 0;
+  const canHold = () => !ended && !lost && !document.hidden && armed > 0 && rendered === armed;
+  let n = 0;               // control sequence number
+
+  // Controls are numbered and strictly serialized, so the server sees them in
+  // the order they happened; a gap makes the server end the sitting.
+  let chain = Promise.resolve();
+  function send(kind, input, seq, force) {
+    if (!client || lost || (ended && !force)) return;
+    const body = JSON.stringify({ n: ++n, kind, input: input || null, seq: seq === undefined ? rendered : seq });
+    chain = chain.then(() => fetch("/input", {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Antenna-Token": token, "X-Antenna-Client": client },
+      body,
+    }).then((r) => { if (!r.ok) disconnected(); }).catch(disconnected));
+  }
+
+  function disconnected() {
+    if (ended || lost) return;
+    lost = true;
+    $("controls").hidden = true;
+    streamController.abort();
+    document.body.className = "stopped";
+    $("status").textContent = "disconnected";
+    $("hint").textContent = "run the command again";
+    $("bar").style.width = "0";
+  }
+
+  const streamController = new AbortController();
+  function render(v) {
+    if (lost) return;
+    latest = v.seq;
+    armed = v.phase === "armed" ? v.seq : 0;
+    $("controls").hidden = v.ended || !["ready", "sealed"].includes(v.phase) ||
+      (v.phase === "sealed" && !v.hint);
+    document.body.className = v.phase;
+    $("word").textContent = v.word;
+    $("sub").textContent = v.sub;
+    $("count").textContent = v.count;
+    if ($("status").textContent !== v.status) $("status").textContent = v.status;
+    $("hint").textContent = v.phase === "ready" || (v.phase === "sealed" && v.hint)
+      ? "Enter to continue · Esc to stop" : v.hint;
+    $("bar").style.width = (100 * v.progress) + "%";
+    if (v.ended) ended = true;
+    // acknowledge after the frame containing this view has been painted
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (v.seq !== latest || document.hidden || lost) return;
+      rendered = v.seq;
+      if (v.phase !== "holding") send("rendered", null, v.seq, true);
+    }));
+  }
+
+  async function stream() {
+    let resp;
+    try {
+      resp = await fetch("/events", { headers: { "X-Antenna-Token": token }, cache: "no-store", signal: streamController.signal });
+    } catch (e) { return disconnected(); }
+    if (!resp.ok || !resp.body) {
+      $("status").textContent = resp.status === 409 ? "already open in another tab" : "not authorized";
+      lost = true;
+      $("hint").textContent = "Open the URL printed by antenna session run.";
+      return;
+    }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      let chunk;
+      try { chunk = await reader.read(); } catch (e) { break; }
+      if (chunk.done) break;
+      buf += dec.decode(chunk.value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        let event = "message", data = "";
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event: ")) event = line.slice(7);
+          else if (line.startsWith("data: ")) data += line.slice(6);
+        }
+        if (!data) continue;
+        const msg = JSON.parse(data);
+        if (event === "hello") client = msg.client;
+        else render(msg);
+      }
+    }
+    if (!ended) disconnected();
+  }
+  stream();
+  setInterval(() => send("alive"), 200);
+
+  $("next").addEventListener("click", () => send("next"));
+  $("stop").addEventListener("click", () => send("stop"));
+  let keyDown = false;
+  addEventListener("keydown", (e) => {
+    if (e.target instanceof HTMLButtonElement && (e.key === "Enter" || e.code === "Space")) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (!e.repeat && !keyDown && canHold()) { keyDown = true; send("press", "key"); }
+    }
+    else if (e.key === "Enter") { e.preventDefault(); if (!e.repeat) send("next"); }
+    else if (e.key === "Escape") { e.preventDefault(); if (!e.repeat) send("stop"); }
+  });
+  addEventListener("keyup", (e) => {
+    if (e.code === "Space") {
+      if (keyDown) e.preventDefault();
+      keyDown = false;
+      send("release", "key");
+    }
+  });
+
+  // One pointer owns a hold: its id and its initiating (primary) button.
+  const surface = $("surface");
+  let owner = null;
+  surface.addEventListener("pointerdown", (e) => {
+    if (!canHold() || e.button !== 0 || owner !== null) return;
+    owner = e.pointerId;
+    surface.setPointerCapture(e.pointerId);
+    send("press", "pointer");
+  });
+  const end = (e) => { if (owner !== null && e.pointerId === owner) { owner = null; send("release", "pointer"); } };
+  surface.addEventListener("pointerup", end);
+  surface.addEventListener("pointercancel", end);
+  surface.addEventListener("lostpointercapture", end);
+  // a chorded mouse only fires pointerup when the last button goes up:
+  // watch the primary button bit instead
+  surface.addEventListener("pointermove", (e) => { if (e.pointerId === owner && (e.buttons & 1) === 0) end(e); });
+  addEventListener("mouseup", (e) => {
+    if (e.button === 0 && owner !== null) end({ pointerId: owner });
+  });
+  surface.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  addEventListener("blur", () => send("focus_lost"));
+  document.addEventListener("visibilitychange", () => { if (document.hidden) send("focus_lost"); });
+})();
+</script>
+</body>
+</html>

@@ -252,11 +252,12 @@ def _session_ending_at(dd, sid, end_utc):
     # one-bit holds read at the press: the fake clock never advances, so session_end.at == end_utc
     while not c.finished:
         c.show_next()
-        r = c.mouse_press()
+        r = c.press("pointer")
         while r is None:
             clock.set_ns(c.next_wakeup_ns())
             r = c.tick()
         c.after_display(r)
+        c.release("pointer")
     return read_log(dd.public_path(sid)).good_records[-1]["at"]
 
 

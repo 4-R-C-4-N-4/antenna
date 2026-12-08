@@ -2,42 +2,47 @@
 
 ## Status
 
-Phase 0 (measurement) is implemented against spec draft v9, section 21.
-The spec passed six codex design reviews; the last verdict was "GREEN with
-minor fixes", and those fixes are in v9. The implementation then went
-through codex code reviews (`docs/reviews/codex-code-review-*.md`); every
-reported defect has a fix and a regression test in
-`tests/test_review_regressions.py`.
+Phase 0 (measurement) uses the loopback browser sitting by default and an
+optional POSIX terminal sitting. Section 21 of spec draft v10 covers the
+migration from Tk. The earlier review trail below applies to v9.
 
 Phase 0 acceptance (spec section 18):
 
-- [x] Section 21 tests green (Linux, Python 3.12.13, Tk 9.0, under Xvfb): 139
+- [x] Linux, Python 3.12.13: 166 tests pass without Xvfb.
+- [x] Built wheel installs outside the checkout; `antenna doctor` finds the page.
+- [x] Installed page: real Chromium pointer and Space holds, early release,
+  synthetic window blur and verified log. An earlier Chromium pass also
+  exercised Stop for now.
+- [x] A plan made by the Tk-era CLI verifies with its original config;
+  resuming acquisition is refused with instructions to create a new plan.
 - [ ] 100 completed holds logged across real sessions
 - [ ] Chains and checkpoints verify on that real data
 - [ ] Aborts recorded and excluded in real use
 - [ ] Channel file written from real sessions
-- [ ] Tests run on Windows and macOS (no CI yet)
+- [ ] Tests run on Windows and macOS (matrix configured in `.github/workflows/tests.yml`; no hosted results yet)
 
 ## What exists
 
 | Module | Role |
 | --- | --- |
 | `canonical.py` | canonical JSON, hashing, strict line parsing, commitments |
-| `store.py` | append-only chained logs, data dir, lock, the only file writer |
+| `store.py` | append-only chained logs, data dir, lock |
 | `protocol.py` | plans, shuffled slot assignment, nonce commitment, checkpoints |
-| `engine.py` | Tk-free hold engine: `SpaceFilter`, `HoldMachine`, `SessionController` |
+| `engine.py` | shared hold machine and session controller |
 | `verify.py` | chain, checkpoint, lifecycle and score verification |
 | `recovery.py` | additive recovery, torn-tail repair, checkpoint-log repair |
 | `stats.py` | Beta quantiles (Lentz + bisection), Jeffreys, stratified permutation test |
 | `analysis.py` | per-session and pooled reports, peek handling, labels |
 | `channel.py` | `calibrate`: frozen, float-free channel file |
-| `ui_hold.py` | the tkinter hold window |
+| `runner.py` | shared event ordering, sampling loop and view state |
+| `web.py`, `web/index.html` | loopback server and bundled browser sitting |
+| `tui.py` | POSIX terminal sitting with kitty key release reporting |
 | `cli.py` | commands of section 21.1 |
 
 `clock.py`, `verify.py` and `recovery.py` were added to the section 4
 layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 
-## Verified so far
+## Earlier Tk baseline checks (historical)
 
 - 139 tests pass under `xvfb-run`; without a display the 4 Tk/X11 tests
   skip.
@@ -62,6 +67,7 @@ layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 | Code review 2 | NOT READY (11 new, mostly crafted-log edge cases) | fixed (7242319) |
 | Code review 3 | NOT READY (4 new double-fault items) | fixed (dc7d869) |
 | Code review 4 | NOT READY (3 medium: corrupt-checkpoint recover exit, sitting-start write failure, config read errors; data-root fsync at CLI entry) | fixed; not yet re-reviewed |
+| Browser/terminal migration follow-up | SHIP after fixes | fixed terminal cue sequencing and Ctrl-modified Space release; both regression-tested |
 
 Known limitation (documented, not fixed): if a torn-tail repair is itself
 interrupted while writing its audit record *and* the half-written audit
@@ -70,25 +76,37 @@ the retry cannot tell the two apart and records one audit for two tears.
 This needs two independent faults; the session still verifies and is
 labelled exploratory because a `recovered` record is present.
 
-## Manual real-Tk checklist (per platform)
+## Manual front-end checklist
 
-Record date, OS, Python and Tk versions, and pass/fail. If Space fails on a
-platform, set `hold.input_modes = ["mouse"]` there.
+Record OS and browser/terminal versions. Repeat on the machines used for
+actual sittings; a PTY verifies the exchange, not an emulator's behavior.
 
-| Check | Linux X11 | Linux Wayland/XWayland | Windows | macOS |
-| --- | --- | --- | --- | --- |
-| Space held for a full hold (auto-repeat) completes | Xvfb: pass (XTest) | | | |
-| Genuine quick Space repress aborts | | | | |
-| Mouse drag off the button, release outside: aborts | | | | |
-| Switching windows mid-hold aborts (focus lost) | | | | |
-| Closing the window mid-hold aborts, sitting ends | | | | |
-| Release within one period of the last deadline | | | | |
-| A key held from the previous slot cannot start the next | | | | |
+- Full Space hold through auto-repeat; quick release and re-press.
+- Pointer: full hold, then drag outside and release during another hold.
+- Switch tabs or windows mid-hold, then close the tab during another hold.
+- Early release near the final read; key held over from the previous slot.
+- Stop between slots and resume the same plan in a new sitting.
+- Terminal: real compatible emulator, including over SSH; verify release,
+  focus loss and restoration of terminal settings on exit.
 
 ## Next
 
-1. Run real sittings toward 100 completed holds; note tedium (hold length,
-   open decision 1) before Phase 1.
-2. Fill in the checklist on the machines actually used.
-3. Phase 1: mental modes, sham feedback, held-out fits, pre-registered
-   batches, CSV export.
+Phase 0 software is implemented; experimental acceptance is still open.
+Use a dedicated data directory for two fixed 60-slot plans (25 HI, 25 LO,
+10 baseline each), with no feedback and default-length holds. Run the
+plans across as many sittings as needed. Keep aborted attempts; if the
+two plans yield fewer than 100 completed holds, preregister another plan
+before collecting any additional holds. Don't peek during collection.
+
+Once the plans close, run `verify-log` and `analyze` against that same
+directory, check abort counts and their exclusion, then run `calibrate
+--until YYYY-MM-DD` with a UTC date strictly after the completed sessions.
+Do not substitute synthetic or browser smoke-test holds for this batch.
+Record whether hold length and input feel sustainable and complete the
+manual checks on the machines used.
+
+Proceed in §18 order: Phase 1 calibration (mental modes, sham feedback,
+held-out fits, shrinkage, CSV export); Phase 2 codebook speller; Phase 3
+LLM-prior speller; Phase 4 holistic comparison. Each phase needs a green
+spec review before implementation and its own acceptance evidence before
+advancing. No later-phase code has been started.

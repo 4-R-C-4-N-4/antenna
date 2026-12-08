@@ -1,7 +1,7 @@
 # Psychic antenna: code specification
 
-Status: draft v9 (first approach; Phase 0 contract revised after six
-reviews; review 6 verdict GREEN, see `docs/reviews/`), ready to implement Phase 0
+Status: draft v10 (Tk replaced by web and terminal front ends; earlier:
+six spec reviews, review 6 verdict GREEN, see `docs/reviews/`), ready to implement Phase 0
 Goals: [`GOALS.md`](../GOALS.md) (why, hypotheses, success criteria)
 Background: *Psychic Antenna Survey and Architecture*
 (`psychic-antenna-survey.pdf`). The survey's phase numbering predates this
@@ -36,9 +36,11 @@ does not move, the strength label reads `none`, and the logs prove it.
 
 1. **Python first, not Rust.** Nothing is compute-bound; bits arrive at
    human speed and the LLM is the slow part. Python 3.12, standard library
-   first, runs on Windows, macOS and Linux. Requires a Tk-enabled Python
-   with a graphical display for the hold window. Revisit packaging after
-   Phase 2.
+   first, runs on Windows, macOS and Linux. Installed as a tool
+   (`uv tool install` or `pipx install`) with no third-party runtime
+   dependencies. Holds run in a local web page or, on machines without a
+   desktop, in a terminal that speaks the kitty keyboard protocol
+   (section 21.5).
 2. **One action.** The user only ever wills one bit per hold (explicit
    channel) or holds a whole target in mind (holistic channel, section 11).
    Encoding is the system's job, not the user's.
@@ -72,7 +74,7 @@ does not move, the strength label reads `none`, and the logs prove it.
 
 Phase 0, and nothing else until it works: the section 21 contract —
 pre-registered measurement sessions of HI/LO/baseline slots, OS entropy,
-the press-and-hold window, vault plus hash-chained JSONL logs with
+web and terminal hold front ends, vault plus hash-chained JSONL logs with
 checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`,
 `verify-log` and `recover`.
 
@@ -104,7 +106,7 @@ antenna/
     encoding.py        # bit packing, alphabets, codebook patterns (section 7)
     canonical.py       # canonical JSON + hashing (section 21.6)
     protocol.py        # plans, slot assignment, commitments
-    engine.py          # hold state machine, Tk-free (sections 8, 21.4)
+    engine.py          # hold state machine, UI-free (sections 8, 21.4)
     scoring.py         # bit-match, log-likelihood, rank statistics
     stats.py           # Beta quantiles, permutation tests (section 21.8)
     channel.py         # channel model fit + frozen file (section 9)
@@ -115,8 +117,11 @@ antenna/
     features.py        # feature DSL + freeze files (section 12)
     store.py           # append-only writer, hash chain, vault, lock
     analysis.py        # reports, held-out evaluation
-    ui_term.py         # terminal prompts
-    ui_hold.py         # tkinter press-and-hold window (section 21.5)
+    ui_term.py         # plain terminal output for CLI commands
+    runner.py          # single-threaded event loop driving the engine (21.4)
+    web.py             # local HTTP + SSE front end (section 21.9)
+    web/index.html     # the hold page: one self-contained file, package data
+    tui.py             # kitty-keyboard-protocol terminal front end (21.9)
   tests/
   data/                # created at runtime, gitignored
     sessions/
@@ -128,21 +133,23 @@ antenna/
 
 Phase 0 builds only `sources`, `encoding` (1-bit), `canonical`, `clock`,
 `protocol`, `engine`, `scoring`, `stats`, `channel`, `store`, `verify`,
-`recovery`, `analysis`, `cli`, `config`, `ui_term` and `ui_hold`.
+`recovery`, `analysis`, `cli`, `config`, `ui_term`, `runner`, `web` and
+`tui`.
 
 Import rules, enforced by a test that walks imports with `ast`. These are
 guardrails for trusted code, not a security boundary against hostile
 code:
 
 - Only `store.py` writes files.
-- Only `llm.py` opens network connections; only `speller.py`,
-  `narrator.py` and `features.py` import it.
+- Only `llm.py` opens outbound network connections; only `speller.py`,
+  `narrator.py` and `features.py` import it. Only `web.py` listens, and
+  only on the loopback interface (section 21.9).
 - Only `engine.py`, `channel.py`, `analysis.py`, `verify.py` and
   `recovery.py` may read vault contents; `protocol.py` writes the assignment
   and reads only file heads for checkpoints. `speller.py`, `holistic.py`,
   `llm.py`, `narrator.py` and `features.py` must not import any of them,
   directly or transitively.
-- `engine.py` never imports `tkinter`. It consumes timestamped events and
+- `engine.py` never imports a front end. It consumes events and
   depends on interfaces (`BitSource`, `Store`, `Vault`, `Clock`), so tests
   drive it with a fake clock and simulated events.
 
@@ -502,8 +509,7 @@ kind = "os_entropy"
 hold_bits = 200
 bits_per_second = 20       # 200 bits ≈ 10 s hold
 max_lateness_ms = 40       # per-sample timing tolerance
-release_settle_ms = 30     # wait for an X11 auto-repeat KeyPress
-input_modes = ["mouse", "space"]
+input_modes = ["key", "pointer"]
 
 [plan]
 target_hi = 50
@@ -592,7 +598,7 @@ detectable lean of about `1.401 / √20000 ≈ 0.0099`.
 
 | Phase | Build | Done when |
 | ---: | --- | --- |
-| 0 | Section 21: measurement sessions, OS entropy, hold window, vault + chained logs + checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`, `verify-log`, `recover` | Section 21 tests green; 100 completed holds logged across sessions; chains and checkpoints verify; aborts recorded and excluded; channel file written |
+| 0 | Section 21: measurement sessions, OS entropy, web and terminal hold front ends, installable tool, vault + chained logs + checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`, `verify-log`, `recover` | Section 21 tests green; 100 completed holds logged across sessions; chains and checkpoints verify; aborts recorded and excluded; channel file written |
 | 1 | Calibration: mental modes, sham feedback, held-out fits, shrinkage, CSV export | Mode-comparison and held-out q report from real sessions |
 | 2 | Codebook speller with assigned targets; blindness, exact-null and positive-control tests | Target-rank report vs exact null from real sessions |
 | 3 | LLM-prior speller; narrator with template fallback | Per-character gain over the LLM prior; audited prompt/prior/completion log |
@@ -620,7 +626,8 @@ first hundred holds are tedious, fix hold length and UI before climbing.
   freeze files, one held-out evaluation, multiple-comparison correction.
 - **Prior dominance**: mitigated by scoring gain over the prior.
 - **Timing and input artefacts**: mitigated by absolute-deadline sampling,
-  logged actual offsets, timing aborts, X11 auto-repeat coalescing.
+  logged actual offsets, timing aborts, front ends that report key repeat
+  explicitly, and the front end (`ui`) logged on every hold.
 - **Source confusion**: the plan and every hold and abort record name the
   source and generation mode.
 - **Underpowered conclusions**: reports print detectable effect sizes and
@@ -635,25 +642,30 @@ first hundred holds are tedious, fix hold length and UI before climbing.
 5. Phase 3 granularity: characters vs tokens or words.
 6. Pre-registered batches for confirmatory pooling (Phase 1), and whether
    `delayed` feedback can ever be confirmatory there.
-7. Stay with terminal plus hold window, or add a stdlib-served web UI.
+7. Windows terminal front end (console API key-up events) and LAN or
+   phone access to the web page; both deferred.
 
 ## 21. Phase 0 implementation contract
 
 ### 21.1 Commands
 
-- `antenna doctor [--entropy-check]`: checks Python ≥ 3.12, that `tkinter`
-  imports and a Tk root can be created (display available), the Tk
-  windowing system (`x11`, `win32`, `aqua`), that the data dir is writable
-  and the lock is free. Prints each check; exit 0 if all pass, else 2.
+- `antenna doctor [--entropy-check]`: checks Python ≥ 3.12, that the web
+  page is present in the installed package, that a loopback socket can be
+  bound, whether stdin is a terminal supporting the kitty keyboard
+  protocol (informational: it only decides whether `--ui term` is
+  available), that the data dir is writable and the lock is free. Prints
+  each check; exit 0 if the required checks pass, else 2.
   `--entropy-check` adds an informational OS-entropy balance check (1e6
   bits) that never affects the exit code.
 - `antenna plan new [--hi N] [--lo N] [--baseline N] [--feedback
   none|delayed] [--hold-bits N] [--rate N]`: creates a session (section
   21.3). Defaults from config (50/50/20, `none`); counts may be unequal.
   Prints the session id (`YYYYMMDD-HHMMSS-xxxx`, UTC, 4 random hex).
-- `antenna session run <session-id>`: runs additive recovery (section
-  21.6), then one sitting from the next unattempted slot. Opens the hold
-  window.
+- `antenna session run <session-id> [--ui web|term] [--port N]
+  [--no-browser]`: runs additive recovery (section 21.6), then one sitting
+  from the next unattempted slot. `web` (default) serves the hold page on
+  127.0.0.1 and opens the browser; `term` runs the hold in this terminal
+  (section 21.9).
 - `antenna recover <session-id>` / `antenna recover --checkpoints`:
   additive recovery plus torn-tail repair (section 21.6).
 - `antenna analyze [session-id...] [--peek]`: section 21.8. With no ids,
@@ -664,10 +676,16 @@ first hundred holds are tedious, fix hold length and UI before climbing.
 
 `--data-dir PATH` is accepted by every command (default `./data`).
 
+Installation: `uv tool install --python 3.12 .` from the checkout
+(or `pipx install …`) puts an `antenna` command on the PATH; uv also
+provides Python 3.12 if it is missing. There are no third-party runtime
+dependencies; the web page ships as package data.
+
 Config bounds (validated, exit 2 otherwise; all of these are integers):
 `hold_bits` 1-10,000; `bits_per_second` 1-500; `target_hi`, `target_lo`, `baseline` 0-10,000
 with `target_hi + target_lo + baseline ≥ 1`; `max_lateness_ms` 1 to
-`floor(1000 / bits_per_second) − 1`; `release_settle_ms` 1-200; prior
+`floor(1000 / bits_per_second) − 1`; `input_modes` a non-empty subset of
+`["key", "pointer"]`; prior
 parameters integers 1-1,000,000.
 
 ### 21.2 Sessions, sittings and slots
@@ -707,79 +725,71 @@ A vault file without a public log (crash inside `plan new`) is an orphan:
 - On an accepted press at monotonic `t0`, bit `i` (0-based) has deadline
   `t0 + (i · 1_000_000_000) // bits_per_second` ns. Bit 0 is read
   immediately in the press handler.
-- The window schedules an `after()` callback for the next deadline,
-  rounded up to whole milliseconds. On each callback, if the hold is
-  active and no release is pending, read exactly one bit and record the
-  actual offset `(t_i − t0) // 1000` in microseconds (`offsets_us`).
+- All engine calls happen on one thread, the runner (`runner.py`). Front
+  ends only enqueue timestamp-free events (`press`, `release`, `focus_lost`,
+  `closed`, `next`, `stop`); the runner takes the time when it dequeues an
+  event, so the hold boundary is defined by accepted events, not by
+  physical keys. Between events the runner waits until the next deadline,
+  rounded up to whole milliseconds; on waking, if the hold is active, it
+  reads exactly one bit and records the actual offset `(t_i − t0) // 1000`
+  in microseconds (`offsets_us`).
 - No catch-up: if a read happens more than `max_lateness_ms` after its
   deadline, that bit is kept in the record and the slot aborts with reason
   `timing` (so a timing abort can hold up to `hold_bits` bits, including a
   late final read). Since `max_lateness_ms`
   is shorter than the period, a callback that finds more than one deadline
   elapsed always aborts.
-- Callbacks carry a hold token; callbacks from a finished hold are
-  ignored.
-- **No reads while a release is pending** (section 21.5). If the pending
-  release turns out to be auto-repeat, sampling resumes and the deferred
-  read is subject to the lateness rule; if it is a real release, the slot
-  aborts with the bits read before it.
+- Wake-ups carry a hold token; a wake-up from a finished hold is ignored.
 - **Completion**: the hold completes at the instant bit `hold_bits − 1` is
-  read on time (within `max_lateness_ms`). That read can only happen with no pending release, so any accepted release
-  of the owning input (section 21.5), focus loss or close processed by the
-  event loop before that read aborts,
-  and any processed after it is ignored for this slot. Event-loop order is
-  the precedence rule.
-- After completion or abort, the next slot is armed only after the user
-  clicks "Next", and its hold needs a fresh press (section 21.5).
-- No file I/O between press and completion. Tk runs on the main thread; no
-  threads in Phase 0.
+  read on time (within `max_lateness_ms`). Any accepted release of the
+  owning input (section 21.5), focus loss or close that the runner
+  dequeues before that read aborts, and any dequeued after it is ignored
+  for this slot. Runner order is the precedence rule; before each read the
+  runner drains every event already queued.
+- After completion or abort, the next slot is armed only after an explicit
+  `next` (Enter, or the page's next control), and its hold needs a fresh
+  press (section 21.5).
+- No file I/O between press and completion. Front-end threads (HTTP
+  handlers, the terminal reader) never touch the engine or the store.
 
 ### 21.5 Input
 
-- **Mouse (all platforms)**: `<ButtonPress-1>` on the hold button presses;
-  `<ButtonRelease-1>` releases (Tk's implicit grab delivers it even when
-  the pointer is dragged off the button). Mouse release is accepted
-  immediately.
-- **Space**: `<KeyPress-space>` presses, `<KeyRelease-space>` releases; a
-  KeyPress while held and not pending is ignored (Windows/macOS
-  auto-repeat). A KeyRelease makes the release **pending** and records its
-  X event time (`event.time`, ms). If a KeyPress-space with the **same**
-  `event.time` arrives within `release_settle_ms` (default 30), the pair is
-  X11 auto-repeat and is discarded. Otherwise, when the settle timer fires
-  or a press with a different time arrives, the release is accepted and
-  the slot aborts. A genuine quick repress therefore aborts, as it should.
-  Equal X timestamps are a heuristic: a human release and repress within
-  the same millisecond would be coalesced, and some X servers or Tk builds
-  may not pair repeats this way. Where the manual checklist shows the
-  heuristic failing, that platform uses mouse only.
-- **Fresh press required.** The engine tracks whether Space is down
-  (press seen without a matching accepted release). A hold can start only
-  from a press that arrives while the slot is ARMED and the input is not
-  already down; repeat presses from a key held since the previous slot are
-  ignored. After a focus loss the Space state is treated as down until a
-  release is seen, so Space must be released (or pressed and released)
-  once before it can start the next hold. Mouse holds start only from a
-  `ButtonPress-1` on the hold button while ARMED.
-- `input_modes` in the plan settings lists the enabled inputs (default
-  `["mouse", "space"]`). If the manual checklist (21.10) fails for Space on
-  a platform, Space is disabled there by config.
+Both front ends deliver clean press and release events, so the engine
+needs no auto-repeat heuristics:
+
+- **Inputs**: `key` (Space) and `pointer` (mouse, touch or pen on the hold
+  surface). `input_modes` in the plan settings lists the enabled inputs
+  (default `["key", "pointer"]`).
+- **Repeats** are identified by the front end (browser `KeyboardEvent.repeat`,
+  kitty protocol event type 2) and never sent to the engine.
+- **Fresh press required.** The engine tracks whether each input is down.
+  A hold starts only from a press that arrives while the slot is ARMED and
+  that input is not already down; a press while down is ignored. After a
+  focus loss every input is treated as down until a release is seen, so a
+  key held across focus loss cannot start a hold.
 - The first input that starts a hold owns it; the other input is ignored
-  until the hold ends. The owning input is logged.
-- `<FocusOut>` on the toplevel during ARMED or SAMPLING aborts with
-  `focus_lost`; window close aborts with `window_closed`.
-- During a hold the window shows the instruction, a progress bar (bits
-  remaining) and "holding"; never bit values, counts or any score. Next and
-  Stop are disabled.
+  until the hold ends. A release of the owning input aborts the hold (if
+  it is still sampling). The owning input and the front end (`ui`:
+  `web` or `term`) are logged on every hold and abort.
+- Focus loss (page `blur` or `visibilitychange` to hidden; terminal focus
+  report `CSI O`) during ARMED or SAMPLING aborts with `focus_lost`.
+  Losing the front end (browser event stream closed, terminal hang-up,
+  Ctrl-C) aborts with `window_closed` and ends the sitting.
+- During a hold the front end shows the instruction and a progress line
+  (bits sampled / `hold_bits`); never bit values, counts or any score.
 
 ### 21.6 Canonical JSON, hashing, verification, recovery, locking
 
 - `canonical(obj) = json.dumps(obj, sort_keys=True, separators=(",",
   ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")`. Records
   must not contain floats (checked on write).
-- Every record has `v: 1`, `type`, `session`, `seq` (0-based, +1 per
+- Every record has `v`, `type`, `session`, `seq` (0-based, +1 per
   line), `prev_hash` (64 `"0"` for `seq` 0), `at`, and `hash =
   sha256(canonical(record without "hash"))` hex. The stored line is
-  `canonical(record) + b"\n"`.
+  `canonical(record) + b"\n"`. New public chains use `v: 2`; vault
+  and checkpoint chains remain `v: 1`. Legacy Tk public chains retain
+  their original bytes and can be verified, analyzed and recovered, but
+  cannot resume acquisition. A chain cannot mix versions.
 - **Write order** for a completed hold: public `hold` (fsync), then vault
   `score` (fsync), then `reveal` if any. For `plan new`: vault
   `assignment`, public `plan`, checkpoint. Every write is `flush()` +
@@ -858,12 +868,12 @@ Common fields on every record: `v`, `type`, `session`, `seq`,
 
 | type | fields |
 | --- | --- |
-| `plan` | `app_version`, `settings` {`hold_bits`, `bits_per_second`, `max_lateness_ms`, `release_settle_ms`, `input_modes`, `feedback`, `source`, `generation`, `channel`: `"explicit"`, `mental_mode`: null}, `slots` {`total`, `target_hi`, `target_lo`, `baseline`}, `assignment_commitment`, `primary_metric`: `"hi_lo_separation_within_session_permutation"`, `stopping_rule`: `"all_slots_attempted"`, `prior` {`alpha`, `beta`} |
+| `plan` | `app_version`, `settings` {`hold_bits`, `bits_per_second`, `max_lateness_ms`, `input_modes`, `feedback`, `source`, `generation`, `channel`: `"explicit"`, `mental_mode`: null}, `slots` {`total`, `target_hi`, `target_lo`, `baseline`}, `assignment_commitment`, `primary_metric`: `"hi_lo_separation_within_session_permutation"`, `stopping_rule`: `"all_slots_attempted"`, `prior` {`alpha`, `beta`} |
 | `sitting_start` | `sitting` (int, from 1), `next_slot` |
 | `shown` | `slot`, `condition` (`target` or `baseline`) |
-| `hold` | `slot`, `input` (`mouse`/`space`), `started_at`, `ended_at`, `n_bits`, `bits`, `offsets_us`, `max_lateness_us`, `source`, `generation` |
-| `aborted` | `slot`, `reason` (`release`, `focus_lost`, `window_closed`, `timing`, `crash`), `input` or null, `started_at` or null, `n_bits` (0 to `hold_bits`), `bits`, `offsets_us`, `source`, `generation` (copied from the plan) |
-| `reveal` | `slot` (delayed feedback only, written after the result is displayed) |
+| `hold` | `slot`, `ui` (`web`/`term`), `input` (`key`/`pointer`), `started_at`, `ended_at`, `n_bits`, `bits`, `offsets_us`, `max_lateness_us`, `source`, `generation` |
+| `aborted` | `slot`, `reason` (`release`, `focus_lost`, `window_closed`, `timing`, `crash`), `ui` (`web`/`term`, or null for `crash`), `input` or null, `started_at` or null, `n_bits` (0 to `hold_bits`), `bits`, `offsets_us`, `source`, `generation` (copied from the plan) |
+| `reveal` | `slot` (delayed feedback only, written before sending the result; not proof it was seen) |
 | `peek` | `slots_attempted`, `command` |
 | `sitting_end` | `sitting`, `reason` (`user_stop`, `window_closed`, `session_complete`, `crash`) |
 | `session_end` | `completed`, `aborted`, `aborted_by_reason` {reason: count} |
@@ -963,15 +973,72 @@ vault_head}] sorted by session}`, where `hash12` is the first 12 hex of
 its sha256. Derived values (mean, interval, label) are printed, not
 stored, so the file stays float-free.
 
-### 21.9 Hold window layout
+### 21.9 Front ends
 
-A `tkinter` window, about 480 × 360: instruction at the top in large text
-("HI — push the stream up", "LO — push the stream down", "BASELINE — hold,
-don't send"), the hold button in the centre ("Press and hold to send";
-mouse or space), a progress bar below, a status line ("slot 7 of 120").
-Between slots: "Next" and "Stop for now". With `delayed` feedback, after a
-completed target hold: "matches: 104 / 200". The window is created only
-by `session run` and `doctor`.
+Both are deliberately minimal: a dark field, one large word (`HI`, `LO`,
+`BASELINE`), a small line under it ("push the stream up", "push the stream
+down", "hold, don't send"), a hairline progress line along the bottom
+edge, a faint slot counter ("7 / 120") and a faint key hint between slots
+("enter next · esc stop"). After a hold: "sealed", or the abort reason and
+"slot used"; with `delayed` feedback after a completed target hold:
+"matches 104 / 200". Keys: Space holds, Enter next, Esc stop.
+
+**Web (`--ui web`, default).** `web.py` serves on `127.0.0.1` only, on
+`--port` or a free port, using `http.server.ThreadingHTTPServer`.
+
+- Generate a 256-bit random token per sitting. The browser launcher opens
+  a private temporary file that redirects to the local URL with a token
+  fragment; remove the file on attach or shutdown. `--no-browser` prints
+  the private URL. The page removes the fragment and supplies the token
+  only in the `X-Antenna-Token` header on `GET /events` and `POST /input`.
+- Require the canonical `127.0.0.1:<port>` Host and, on POST, the exact
+  local Origin and the stream's client ID. Serve the static page at `/`.
+  Use no CORS, no framing, no request logs and no caching of sitting data.
+  Bound request body size, handler count and socket timeout. The OS user
+  account, browser and vault are trusted; this is not a multi-user service.
+- `GET /events` streams only the current cue, subline, counter, progress,
+  status and hint (plus phase and sequencing metadata). One client attaches
+  per sitting. Delayed target feedback may display only match count and
+  denominator after sealing and persisting its `reveal` record. Wait
+  briefly for paint acknowledgement before advancing.
+- Serialize numbered `POST /input` requests carrying `n`, `kind`, `input`
+  and `seq`. End the sitting on a sequence gap or lost stream; a 200 ms
+  heartbeat with a 600 ms timeout protects an active hold. A fresh press
+  must carry the rendered cue's sequence; controls are queued ahead of
+  sampling. Between slots, pointer users get Next and Stop for now buttons
+  outside the hold surface; both are hidden during a slot.
+- The page uses `pointerdown`/`pointerup`/`pointercancel` with pointer
+  capture on the full-window hold surface, `keydown`/`keyup` for Space
+  with `event.repeat` presses dropped, and `blur`/`visibilitychange` for
+  focus loss.
+- If the event stream closes (tab closed, browser quit) the runner treats
+  it as `closed`: an armed or sampling slot aborts with `window_closed` and
+  the sitting ends. If no stream connects within 60 s of start, the sitting
+  ends without showing a slot. The server stops when the sitting ends;
+  the page then says it can be closed.
+- The page is `antenna/web/index.html`, one self-contained file (inline CSS
+  and JS, no external requests), loaded with `importlib.resources`.
+
+**Terminal (`--ui term`).** For machines without a desktop, including over
+SSH. POSIX only in Phase 0 (`termios`); Windows uses the web front end.
+
+- Requires stdin and stdout to be a terminal that supports the kitty
+  keyboard protocol. Detection: send `CSI ? u` then `CSI c`; if a
+  `CSI ? <flags> u` reply arrives before the primary device attributes
+  reply, enter the alternate screen, push the required flags there,
+  and query again. Proceed only when
+  all three flags are reported. Otherwise exit 2 with a message naming
+  supporting terminals (kitty, foot, WezTerm, Ghostty, recent iTerm2) and
+  suggesting `--ui web`.
+- Enables flags 1 + 2 + 8 (`CSI > 11 u`: disambiguate, report event
+  types, all keys as escape codes) and focus reporting (`CSI ? 1004 h`),
+  uses the alternate screen, and restores everything on exit, including on
+  exceptions and SIGTERM/SIGHUP.
+- Space: `CSI 32 ; <mods>:<type> u` with type 1 press, 2 repeat (dropped),
+  3 release; Enter (13) next; Esc (27) stops between slots; Ctrl-C closes. `CSI I` / `CSI O`
+  focus in/out. Input is `key` only (no pointer).
+- A reader thread parses bytes into events for the runner; the renderer
+  redraws only on state changes and progress (no more than the bit rate).
 
 ### 21.10 Phase 0 tests
 
@@ -1000,12 +1067,9 @@ by `session run` and `doctor`.
   mode): no bits before press; exactly `hold_bits` bits; offsets equal the
   schedule under an on-time clock; early release aborts with partial bits;
   release processed before the last read aborts, after it is ignored;
-  X11 release/press pair with equal event time is coalesced; a release and
-  press with different times aborts (genuine quick repress); no reads
-  while a release is pending; a pending release across the last deadline;
-  holding past completion starts nothing; a key still held from the
-  previous slot cannot start the next hold; after focus loss Space needs a
-  release first;
+  a quick release and re-press aborts; holding past completion starts
+  nothing; a key still held from the previous slot cannot start the next
+  hold; after focus loss a key needs a release first;
   focus loss and close abort; lateness over the limit aborts with
   `timing`; stale callbacks ignored; second input ignored while held;
   aborts consume slots; `session_end` after the last slot.
@@ -1026,12 +1090,23 @@ by `session run` and `doctor`.
 - Calibrate: cutoff exclusivity, empty and zero-target exit 2, file hash
   stable under a fixed clock.
 - Sources: deterministic unpacking vectors.
-- Hold window: a smoke test that builds the window and drives it with
-  `event_generate` where a display exists (skipped otherwise). A manual
-  real-Tk checklist per platform, recorded in `PROGRESS.md`: Space
-  auto-repeat over a full hold, genuine quick repress, mouse drag-off
-  release, focus loss, window close, and release within one period of the
-  last deadline.
+- Runner: event ordering (events queued before a deadline win), drain
+  before read, stale wake-ups ignored, `closed` aborts and ends the sitting.
+- Web: full sitting driven over HTTP and SSE against a real server;
+  requests with a wrong or missing token, a foreign `Origin`, or a foreign
+  `Host` get 403 and change nothing; a second event stream gets 409; a
+  dropped stream during a hold aborts with `window_closed`; the page is
+  served from package data and makes no external requests.
+- Terminal: the kitty parser on recorded byte sequences (press, repeat,
+  release, Enter, Esc, focus in/out, split reads); a full sitting through
+  a pseudo-terminal (`pty`) that answers the capability query; refusal
+  with exit 2 when the query goes unanswered; terminal state restored.
+- Real browser: one smoke run of the page in a real browser, holding with
+  the pointer and with Space. A manual checklist per platform and front
+  end, recorded in `PROGRESS.md`: full Space hold, Space released early,
+  quick double tap, pointer dragged off the window, switching tabs or
+  windows mid-hold, closing the tab mid-hold, release within one period of
+  the last deadline.
 
 ## Appendix A. Deferred designs
 
