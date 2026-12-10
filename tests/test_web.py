@@ -287,6 +287,28 @@ def test_press_requires_the_current_painted_cue(web, dd):
     assert not records(dd, sid, "aborted")
 
 
+def test_stream_failing_while_sending_headers_ends_the_sitting(web, dd, monkeypatch):
+    import http.server
+
+    real = http.server.BaseHTTPRequestHandler.end_headers
+
+    def failing(self):
+        if self.path.startswith("/events"):
+            raise ConnectionResetError("tab closed during attach")
+        return real(self)
+
+    monkeypatch.setattr(http.server.BaseHTTPRequestHandler, "end_headers", failing)
+    sid, fe, r, t = web()
+    b = Browser(fe)
+    try:
+        b.open_stream(wait=False)
+    except (OSError, IndexError, ValueError):
+        pass  # the server dropped the connection mid-response
+    t.join(5)
+    assert not t.is_alive() and r.end_reason == "window_closed"
+    assert records(dd, sid, "sitting_end")[-1]["reason"] == "window_closed"
+
+
 def test_dropped_stream_during_a_hold_aborts(web, dd):
     sid, fe, r, t = web(hold_bits=200)
     b = Browser(fe)

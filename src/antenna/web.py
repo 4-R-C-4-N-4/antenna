@@ -214,13 +214,13 @@ class WebFrontEnd:
                     fe.client_id = secrets.token_urlsafe(16)
                 fe.connected.set()
                 fe._remove_launch_file()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Connection", "close")
-                self.end_headers()
                 ended = False
-                try:
+                try:  # from the claim on, any failure (even in the headers) ends the sitting
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
                     self.wfile.write(b"event: hello\ndata: " + json.dumps({"client": fe.client_id}).encode() + b"\n\n")
                     self.wfile.flush()
                     while True:

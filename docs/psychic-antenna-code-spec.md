@@ -1,6 +1,6 @@
 # Psychic antenna: code specification
 
-Status: draft v10 (Tk replaced by web and terminal front ends; earlier:
+Status: draft v11 (section 22 adds the session home page; v10 replaced Tk with web and terminal front ends; earlier:
 six spec reviews, review 6 verdict GREEN, see `docs/reviews/`), ready to implement Phase 0
 Goals: [`GOALS.md`](../GOALS.md) (why, hypotheses, success criteria)
 Background: *Psychic Antenna Survey and Architecture*
@@ -673,6 +673,8 @@ first hundred holds are tedious, fix hold length and UI before climbing.
 - `antenna calibrate --until YYYY-MM-DD`: section 21.8.
 - `antenna verify-log [session-id...]`: section 21.6. With no ids, all.
   Exit 3 on any failure.
+- `antenna home [--port N] [--no-browser]`: the session home page
+  (section 22).
 
 `--data-dir PATH` is accepted by every command (default `./data`).
 
@@ -1107,6 +1109,256 @@ SSH. POSIX only in Phase 0 (`termios`); Windows uses the web front end.
   quick double tap, pointer dragged off the window, switching tabs or
   windows mid-hold, closing the tab mid-hold, release within one period of
   the last deadline.
+
+## 22. Session home (Phase 0 addendum)
+
+A browser page for managing sessions in one data directory: list them,
+create a plan, start or continue a sitting, verify, repair, and read
+reports. It adds no record types and changes no analysis. Every rule of
+section 21 still holds; this section adds a second way to reach the same
+operations. Where the two differ, section 21 wins.
+
+### 22.1 Command and process
+
+- `antenna home [--port N] [--no-browser]` (with `--data-dir` and
+  `--config` as usual) serves the home page on `127.0.0.1`. Unless
+  `--no-browser` is given, it opens the page through the private launch
+  file of section 21.9. **It always prints the private home URL**
+  (token in the fragment) to stdout, and that URL works for the life of
+  the process, so a closed tab can be reopened. Loading a fresh fragment
+  replaces that tab's stored token.
+- The process takes the data-dir lock at start and holds it until exit.
+  Meanwhile other `antenna` commands on that directory exit 2 for the lock.
+  The page header shows the absolute data directory.
+- Handlers for SIGINT, SIGTERM and SIGHUP are installed on the main
+  thread for the whole lifetime. A signal or `POST /api/quit` is a
+  **shutdown request** (section 22.2).
+- Closing the tab stops nothing.
+
+### 22.2 Operation model
+
+- **One worker thread does all store, engine, verification, recovery and
+  analysis work.** HTTP handlers only authenticate, read and validate
+  the bounded body, reserve, and wait for the worker's result. They never
+  touch the store.
+- **Reservation.** Before any store access, including the checks before a
+  sitting, a handler takes the single operation reservation with a
+  non-blocking atomic acquire. If it is held, the reply is 409
+  `{code: "busy"}`. The body has already been read in full, so nothing
+  stays half-read. A sitting keeps the reservation through recovery,
+  attach, the runner, its final writes and checkpoint, and shutdown of
+  the sitting server. Only then is it released.
+- Every operation opens fresh store objects (`ChainLog`, `LogState`);
+  nothing that caches a log head outlives an operation.
+- Busy state is held in memory. `GET /api/state` and `POST /api/quit`
+  never need the reservation.
+- **Shutdown request.** New work is refused with 409
+  `{code: "shutting_down"}`. Then:
+  - a non-sitting operation runs to completion;
+  - a sitting still waiting for its page to attach is cancelled, and it
+    ends without showing a slot, as in the section 21.9 no-connect case;
+  - a running sitting gets the runner's `interrupted` path, the same as
+    Ctrl-C under `session run`. An armed or sampling slot aborts with
+    `window_closed` and `sitting_end` is written.
+
+  After that the sitting server closes, the worker stops, the lock is
+  released and the process exits 0.
+- **Process death** (SIGKILL, power loss) is the section 21.6 crash
+  case. The next Start runs the same additive recovery as `session run`,
+  and the interrupted slot gets exactly one terminal record.
+
+### 22.3 Status, eligibility and actions
+
+**Global.** If `checkpoint_log_errors` is non-empty, a banner says the
+checkpoint log is damaged and every session action except Verify is
+disabled. The banner offers **Repair checkpoint log**, which is
+`recover --checkpoints` and may be refused (section 21.6).
+
+**Per session**, first match wins:
+
+1. `missing`: the public log is absent but the session is
+   checkpointed. Only Verify is offered.
+2. `torn`: verification has errors and a torn tail (`chk.torn`). It
+   offers **Repair torn tail**, which is `recover <id>` (`repair_torn`
+   then `additive_recover`). The repair may be refused, for example when
+   truncation would drop a checkpointed record. A refusal changes nothing,
+   is shown as such, and the status stays `torn`.
+3. `failed`: any other verification error. Only Verify is offered.
+4. `needs recovery`: `chk.needs` is non-empty. It offers **Recover**
+   (`additive_recover`). Start is also allowed, because `session run`
+   recovers first.
+5. `complete`: `session_end` is present.
+6. `in progress`: at least one slot has a terminal record.
+7. `planned`: no slot has a terminal record, including after sittings
+   that ended without showing a slot.
+
+When the plan record cannot be read (statuses 1 to 3), only the id and
+status are shown.
+
+**Start or Continue** is offered only when the status is `planned`,
+`in progress` or `needs recovery`, the plan is `v` 2 or later (Tk-era
+plans cannot resume), and the plan's source and generation match this
+install (the `SessionController` construction check). Other sessions
+keep Report and Verify. The server applies the same rules to a direct
+`/sit` request and replies 409 `{code: "not_eligible"}`.
+
+`calibrate` and `doctor` stay CLI-only.
+
+### 22.4 Blindness
+
+- **List fields are an allowlist:** id; plan time (UTC); slot totals by
+  condition, feedback, hold bits, rate and input modes from the public
+  `plan`; status; slots attempted, completed and aborted, with aborts by
+  reason; sitting count; peek count; time of the last record. They are
+  computed from record types and those plan fields only. No other field
+  of any record is copied, because public `hold` records contain bits
+  (section 21.7). Aborts by assigned arm, ones, matches and declared bits
+  are never shown in the list.
+- **Diagnostics use fixed codes.** Verify, recover and status responses
+  carry codes from a fixed table (`ok`, `torn_tail`, `missing_log`,
+  `chain_broken`, `checkpoint_mismatch`, `schema_invalid`,
+  `needs_recovery`, `refused`, `io_error`, …) and fixed text for each code.
+  They never carry raw verifier or recovery messages, record values,
+  hashes or quarantine filenames, because those can be derived from torn
+  holds or vault scores. The CLI remains the way to see full diagnostics.
+- **Report** for one session goes through the `analyze` path with
+  `peek=False`, so an incomplete session shows progress only. The
+  response is the report text; it is not post-processed.
+- **Peek** needs `{peek: true, confirm: "<id>"}`, where `peek` is the JSON
+  value `true` and `confirm` equals the session id exactly. Anything else
+  is 400 and writes nothing. The page asks the user to type the id and
+  warns that the session becomes exploratory for good. The server then
+  calls the `analyze --peek` path. That path writes, fsyncs and
+  checkpoints the `peek` record, verifies again, and formats outcomes
+  only if the second verification is clean. Otherwise the session is
+  reported ineligible and no outcome bytes are sent.
+- **Pooled report** runs `analyze` with `peek=False` over the ids of
+  sessions whose status is `complete`. With zero such sessions the reply
+  is `{code: "no_complete_sessions"}`. With one it is that session's
+  report and no pooled block, matching the CLI. It never peeks.
+
+### 22.5 HTTP contract
+
+The web rules of section 21.9 apply, with a separate home token (256 bits,
+random per process).
+
+- `GET /` serves the static, token-free page
+  `antenna/web/home.html` (self-contained, the same CSP and headers as
+  the sitting page). Every `/api/*` request needs the canonical Host and
+  the token in `X-Antenna-Token`, checked before anything is read or done.
+  Otherwise the reply is 403. A POST also needs exactly one `Origin`
+  header equal to the home origin; a missing, `null`, foreign or
+  duplicated Origin is 403. A POST also needs `Content-Type:
+  application/json`, otherwise 415.
+- GETs have no body. A POST body is at most 16 KiB (413 above that) and
+  must be a JSON object with exactly the documented keys and types,
+  otherwise 400. Session ids must equal an id the data directory already lists (public
+  logs or checkpoint targets), checked before any path is built,
+  otherwise 404.
+- `OPTIONS` gets 405 with no CORS headers. No response carries CORS
+  headers. Cross-origin form posts fail the Origin and Content-Type
+  checks.
+- Replies are JSON. Success is 200 `{ok: true, …}`. A verification failure
+  or a refused recovery is 200 `{ok: false, code, text}`. Busy or not
+  eligible is 409. An I/O failure is 500 `{code: "io_error"}`. The page
+  renders every diagnostic as text, never as HTML.
+
+| Request | Body | Effect |
+| --- | --- | --- |
+| `GET /api/state` | none | data dir, version, `busy`: `null`, `"operation"`, `"sitting"` or `"shutting_down"` |
+| `GET /api/sessions` | none | global banner and the list (section 22.4) |
+| `POST /api/plans` | optional `hi`, `lo`, `baseline`, `hold_bits`, `rate`, `max_lateness_ms` (integers), `feedback` (`"none"` or `"delayed"`) | `plan new`; returns the id |
+| `POST /api/sessions/<id>/sit` | `{}` | section 22.6; returns `{url}` |
+| `POST /api/sessions/<id>/report` | `{peek: bool, confirm?: string}` | report text |
+| `POST /api/report` | `{}` | pooled report text |
+| `POST /api/verify` | `{sessions: [id, …]}` (empty = all) | codes per session |
+| `POST /api/sessions/<id>/repair` | `{}` | Repair torn tail (`torn` only) |
+| `POST /api/sessions/<id>/recover` | `{}` | Recover (`needs recovery` only) |
+| `POST /api/repair-checkpoints` | `{}` | `recover --checkpoints` |
+| `POST /api/quit` | `{}` | shutdown request |
+
+Reports use POST because a peek writes, and because every report should
+pass the Origin check.
+
+**Plans.** Each request copies the loaded config, applies its overrides to
+the copy, and validates the copy with the section 21.1 bounds. A failed
+request leaves no trace, and the next request starts from the config
+again. A bounds failure is 400 with the validation message.
+
+### 22.6 Sitting handoff
+
+1. The worker runs the checks and additive recovery of `session run`.
+   It then binds and starts a section 21.9 `WebFrontEnd` with its own
+   port and token. It opens no browser and writes no launch file. A bind
+   failure is 500 `{code: "bind_failed"}`, and the reservation is released.
+2. The reply to the initiating `/sit` request alone carries
+   `{url}`, the sitting's private URL. The page replaces its own location
+   with it (`location.replace`). The URL is never logged, stored or sent to
+   any other tab.
+3. The 60 s attach timeout of section 21.9 applies. Without an attach the
+   sitting ends without showing a slot, the sitting server closes and the
+   reservation is released. From the moment a stream claims the client,
+   any failure, including one while response headers are written, delivers
+   `closed` to the runner. So a tab that drops during attach cannot leave
+   home busy.
+4. When the sitting ends, its final view carries a token-free link to
+   the home origin. The home page takes its token from `sessionStorage`,
+   which is per origin and per tab. While `busy` is still `"sitting"`
+   during teardown, the page polls `GET /api/state` every 250 ms for up
+   to 10 s before loading the list. A tab without a stored token shows
+   "open the URL printed in the terminal".
+5. The two tokens are independent. The sitting token lives only in that
+   page's memory. Neither token is accepted on the other origin.
+
+The `--ui term` sitting is not offered from home.
+
+### 22.7 Tests
+
+- **Operation model:** two concurrent `/sit` requests produce one sitting
+  and one 409. A report, recovery or plan request during an operation or
+  a sitting is 409 and writes nothing. `GET /api/state` answers
+  throughout. Store calls happen only on the worker thread (asserted with
+  an instrumented store).
+- **Shutdown:** quit or SIGTERM while waiting for attach writes nothing
+  after recovery and releases the lock. During a hold it aborts with
+  `window_closed` and writes `sitting_end`. During an operation, the
+  operation completes first. After each, `antenna verify-log` passes in a
+  subprocess. A home process killed with SIGKILL after `shown` is
+  recovered by the next Start, which writes one terminal record for the
+  slot.
+- **Lock:** while `home` runs, `antenna plan new` in a subprocess exits 2.
+- **Statuses:** each of `planned` (including after a no-attach sitting),
+  `in progress`, `complete`, `needs recovery`, `torn` with repairable and
+  protected tails (a refusal changes nothing), `missing`, `failed`, and the
+  damaged-checkpoint banner. A malformed plan makes its own row fail while
+  the other rows still list. A Tk-era plan is not offered Start. Every
+  ineligible direct `/sit` gets 409.
+- **Blindness:** responses from `/api/sessions`, `/api/verify`, the repair
+  endpoints and progress-only reports, for sessions with a torn incomplete
+  hold and a torn vault score, contain no `ones`, `matches`,
+  `declared_bit`, bits arrays, sha256 hex strings or quarantine filenames.
+  A vault reader that raises outside verification proves the list never
+  opens a vault directly.
+- **Peek:** a missing or mismatched `confirm`, or a non-boolean `peek`,
+  is 400 and writes nothing. A valid peek leaves the `peek` record and its
+  checkpoint on disk before the response. A failure in checkpointing or
+  in the second verification yields no outcome bytes.
+- **Pooled:** zero, one and two complete sessions; incomplete sessions
+  excluded with no peek written.
+- **Plans:** an override does not leak into the next request, including
+  after a failed one. Unknown keys and out-of-bounds values are 400.
+- **HTTP:** missing or wrong token, foreign Host, missing, `null`,
+  duplicate or foreign Origin, wrong content type, oversized body, unknown
+  id, path-like id: each gets its documented code and changes nothing.
+  `OPTIONS` gets 405 without CORS headers. No request is logged.
+- **Handoff:** `/sit` returns a URL whose sitting completes over HTTP and
+  SSE as in the section 21.10 web test. Home is 409 meanwhile. After the
+  sitting the list shows the new counts. A stream that fails while
+  sending headers ends the sitting. The home token is rejected by the
+  sitting server and the sitting token by home.
+- **Real browser:** one smoke run that lists sessions, creates a plan,
+  sits two slots, returns to the list in the same tab, and reopens home
+  in a new tab from the printed URL.
 
 ## Appendix A. Deferred designs
 

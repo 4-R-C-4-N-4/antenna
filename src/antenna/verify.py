@@ -145,8 +145,8 @@ SETTINGS_SCHEMA = {
     "max_lateness_ms": lambda v: _int(v) and v >= 1,
     "input_modes": lambda v: isinstance(v, list)
     and len(v) > 0
-    and len(set(v)) == len(v)
-    and all(m in ("key", "pointer") for m in v),
+    and all(isinstance(m, str) and m in ("key", "pointer") for m in v)  # before set(): elements must be hashable
+    and len(set(v)) == len(v),
     "feedback": lambda v: v in ("none", "delayed"),
     "source": _str,
     "generation": _str,

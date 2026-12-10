@@ -240,6 +240,13 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
             log.append("peek", slots_attempted=sd.attempted, command="analyze --peek")
             append_checkpoint(dd, sid, clock)
             chk = verify_session(dd, sid)
+            # Outcomes only from records that still verify after the peek was written.
+            if chk.errors:
+                rep.ineligible[sid] = "verification failed after peek: " + chk.errors[0]
+                continue
+            if chk.needs:
+                rep.ineligible[sid] = "needs recovery after peek: " + chk.needs[0]
+                continue
             sd = load_session(chk)
         datas.append(sd)
 

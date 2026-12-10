@@ -566,6 +566,52 @@ def test_decodable_but_unencodable_nesting_exits_3(dd, clock):
     assert out.returncode == 3 and "Traceback" not in out.stderr
 
 
+# --- spec review 8 (found while reviewing section 22) ---------------------------
+
+
+def test_peek_shows_nothing_if_reverification_fails(dd, clock, monkeypatch):
+    import antenna.analysis as analysis
+    from antenna.verify import SessionCheck
+
+    src = DeterministicSource(1)
+    sid = make_session(dd, clock, src, session_id="PK", hi=3, lo=3, baseline=0, hold_bits=4)
+    c = controller(dd, sid, src, clock)
+    c.start_sitting()
+    complete_hold(c, clock)
+    complete_hold(c, clock)
+    c.stop("user_stop")
+    real = analysis.verify_session
+    calls = []
+
+    def flaky(dd_, s):
+        calls.append(s)
+        if len(calls) == 1:
+            return real(dd_, s)
+        bad = SessionCheck(s)
+        bad.errors.append("simulated corruption after the peek")
+        return bad
+
+    monkeypatch.setattr(analysis, "verify_session", flaky)
+    rep = analyze(dd, [sid], peek=True, clock=clock)
+    assert len(calls) == 2
+    assert read_log(dd.public_path(sid)).good_records[-1]["type"] == "peek"  # the peek itself stays recorded
+    assert sid not in rep.sessions and "after peek" in rep.ineligible[sid]
+    text = rep.text()
+    assert "Ones fraction" not in text and "separation" not in text.lower()
+
+
+def test_unhashable_input_modes_fail_verification_cleanly(dd, clock):
+    sid = finished_session(dd, clock, "IM")
+    dd.checkpoints_path.unlink()
+
+    def nested(recs):
+        recs[0]["settings"]["input_modes"] = [["key"]]
+
+    rechain(dd.public_path(sid), nested)
+    errs = verify_session(dd, sid).errors
+    assert any("plan settings" in e for e in errs)  # a clean error, not a TypeError
+
+
 def test_huge_posteriors_have_stable_intervals():
     from antenna.stats import beta_interval
 
