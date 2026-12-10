@@ -4,7 +4,7 @@ import time
 from antenna.clock import SystemClock
 from antenna.runner import Runner
 from antenna.store import read_log
-from conftest import DeterministicSource, controller, make_session
+from conftest import REALTIME_LATENESS_MS, REALTIME_RATE, DeterministicSource, controller, make_session
 
 
 class Recorder:
@@ -38,7 +38,8 @@ class Recorder:
 def start(dd, **kw):
     clock = SystemClock()
     src = DeterministicSource(2)
-    plan = dict(hi=1, lo=1, baseline=0, hold_bits=4, rate=20, prior=(100, 100))
+    plan = dict(hi=1, lo=1, baseline=0, hold_bits=4, rate=REALTIME_RATE, max_lateness_ms=REALTIME_LATENESS_MS,
+                prior=(100, 100))
     plan.update({k: kw.pop(k) for k in list(kw) if k in ("hi", "lo", "baseline", "hold_bits", "rate", "feedback")})
     sid = make_session(dd, clock, src, **plan)
     c = controller(dd, sid, src, clock)

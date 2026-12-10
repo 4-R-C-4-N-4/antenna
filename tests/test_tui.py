@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from antenna.tui import TermFrontEnd, parse_events
+from conftest import REALTIME_LATENESS_MS, REALTIME_RATE
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the terminal front end is POSIX only")
@@ -134,7 +135,7 @@ class Term:
 def plan(data_dir, *extra):
     out = subprocess.run(
         [sys.executable, "-m", "antenna", "--data-dir", str(data_dir), "--config", "/nonexistent.toml",
-         "plan", "new", *extra],
+         "plan", "new", "--rate", str(REALTIME_RATE), "--max-lateness-ms", str(REALTIME_LATENESS_MS), *extra],
         capture_output=True, text=True, env={"PYTHONPATH": SRC, "PATH": ""}, check=True,
     )
     return out.stdout.split()[0]
@@ -156,7 +157,7 @@ def test_full_sitting_in_a_kitty_terminal(tmp_path):
         t.send(ENTER)
         t.send(PRESS)
         t.send(REPEAT + REPEAT, then=0.1)  # auto-repeat is dropped
-        assert t.pump(2, until=lambda o: o.count(b"sealed") >= 1)
+        assert t.pump(5, until=lambda o: o.count(b"sealed") >= 1)
         t.send(RELEASE)
         t.out = t.out.replace(b"sealed", b"SEALED")
     code, err = t.finish()

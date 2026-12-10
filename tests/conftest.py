@@ -17,6 +17,16 @@ from antenna.sources import DeterministicSource, SimulatedSenderSource  # noqa: 
 from antenna.store import DataDir  # noqa: E402
 
 
+# Real-clock tests (runner, web, terminal) sample on wall time. GitHub's macOS
+# runners oversleep a 50 ms timer by ~50 ms (up to ~90 ms), which aborts every
+# hold at the default 20 bit/s with 40 ms tolerance. There, use 5 bit/s with
+# 190 ms tolerance; everywhere else keep the default schedule.
+if sys.platform == "darwin":
+    REALTIME_RATE, REALTIME_LATENESS_MS = 5, 190
+else:
+    REALTIME_RATE, REALTIME_LATENESS_MS = 20, 40
+
+
 @pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()
@@ -39,6 +49,7 @@ def make_session(
     baseline: int = 1,
     hold_bits: int = 10,
     rate: int = 20,
+    max_lateness_ms: int = 40,
     feedback: str = "none",
     seed: int = 0,
     session_id: str | None = None,
@@ -51,6 +62,7 @@ def make_session(
         baseline=baseline,
         hold_bits=hold_bits,
         bits_per_second=rate,
+        max_lateness_ms=max_lateness_ms,
         feedback=feedback,
         prior_alpha=prior[0],
         prior_beta=prior[1],
@@ -97,6 +109,8 @@ def run_full_session(dd, sid, source, clock):
 
 
 __all__ = [
+    "REALTIME_LATENESS_MS",
+    "REALTIME_RATE",
     "DeterministicSource",
     "SimulatedSenderSource",
     "complete_hold",

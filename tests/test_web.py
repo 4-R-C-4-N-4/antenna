@@ -10,7 +10,7 @@ from antenna.clock import SystemClock
 from antenna.runner import Runner
 from antenna.store import read_log
 from antenna.web import WebFrontEnd, page_bytes
-from conftest import DeterministicSource, controller, make_session
+from conftest import REALTIME_LATENESS_MS, REALTIME_RATE, DeterministicSource, controller, make_session
 
 
 class Browser:
@@ -119,14 +119,20 @@ class Browser:
         return self.post("rendered", None, view["seq"])
 
 
+# Tests that hold without heartbeats need the hold to finish inside the
+# liveness window; scale it with the (platform-dependent) test bit rate.
+DEFAULT_LIVENESS = 0.6 * 20 / REALTIME_RATE
+
+
 @pytest.fixture
 def web(dd):
     started = []
 
-    def make(feedback="none", hi=1, lo=1, baseline=0, hold_bits=4, liveness=0.6, start=True):
+    def make(feedback="none", hi=1, lo=1, baseline=0, hold_bits=4, liveness=DEFAULT_LIVENESS, start=True):
         clock = SystemClock()
         src = DeterministicSource(5)
-        sid = make_session(dd, clock, src, hi=hi, lo=lo, baseline=baseline, hold_bits=hold_bits, feedback=feedback)
+        sid = make_session(dd, clock, src, hi=hi, lo=lo, baseline=baseline, hold_bits=hold_bits, feedback=feedback,
+                           rate=REALTIME_RATE, max_lateness_ms=REALTIME_LATENESS_MS)
         c = controller(dd, sid, src, clock)
         fe = WebFrontEnd()
         r = Runner(c, clock, fe.render, liveness_s=liveness)
