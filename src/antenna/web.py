@@ -20,6 +20,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import urlsplit
 
 from antenna.runner import Runner, View
@@ -49,6 +50,11 @@ class _BoundedServer(ThreadingHTTPServer):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self._slots = threading.BoundedSemaphore(MAX_HANDLERS)
+
+    def server_bind(self):
+        # HTTPServer adds reverse DNS here; both UIs use the numeric loopback address.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
