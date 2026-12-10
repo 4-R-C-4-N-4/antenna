@@ -19,7 +19,9 @@ Phase 0 acceptance (spec section 18):
 - [ ] Chains and checkpoints verify on that real data
 - [ ] Aborts recorded and excluded in real use
 - [ ] Channel file written from real sessions
-- [ ] Tests run on Windows and macOS (matrix configured in `.github/workflows/tests.yml`; no hosted results yet)
+- [x] Tests run on Linux, Windows and macOS in CI (`.github/workflows/tests.yml`). The
+  real-clock tests use 5 bit/s with 190 ms tolerance on macOS, because hosted
+  macOS runners oversleep a 50 ms timer by about 50 ms.
 
 ## What exists
 
@@ -68,6 +70,8 @@ layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 | Code review 3 | NOT READY (4 new double-fault items) | fixed (dc7d869) |
 | Code review 4 | NOT READY (3 medium: corrupt-checkpoint recover exit, sitting-start write failure, config read errors; data-root fsync at CLI entry) | fixed; not yet re-reviewed |
 | Browser/terminal migration follow-up | SHIP after fixes | fixed terminal cue sequencing and Ctrl-modified Space release; both regression-tested |
+| Spec review 8 (section 22, session home) | BLOCKED | section 22 rewritten; three Phase 0 defects it found were fixed and regression-tested (peek re-verification, unhashable `input_modes`, stream failing during attach) (4c4094e) |
+| Spec review 9 | BLOCKED (2 new) | fixed diagnostics for ineligible reports, `/sit` on a session that recovery completes (c22aece) |
 
 Known limitation (documented, not fixed): if a torn-tail repair is itself
 interrupted while writing its audit record *and* the half-written audit
@@ -88,6 +92,18 @@ actual sittings; a PTY verifies the exchange, not an emulator's behavior.
 - Stop between slots and resume the same plan in a new sitting.
 - Terminal: real compatible emulator, including over SSH; verify release,
   focus loss and restoration of terminal settings on exit.
+
+## Session home (section 22)
+
+`antenna home` is a browser page for managing sessions in one data
+directory: list, plan, start or continue, verify, repair and report. It is
+specified in spec section 22 and is going through codex review. Not built yet.
+
+## Public demo
+
+`site/index.html` is a self-contained browser demo for sharing (20 holds of 5 s,
+HI vs LO permutation test, `crypto.getRandomValues`). It is not part of the
+experiment and none of its holds count as data.
 
 ## Next
 

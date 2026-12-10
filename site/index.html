@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>antenna: can you nudge a random stream?</title>
+<meta name="description" content="Hold a key and try to push a live random bit stream up or down. Twenty holds, then an honest test against chance.">
+<style>
+  :root { color-scheme:dark; --bg:#0e0e10; --word:#e2e2e6; --hold:#fff; --dim:#a6a6af; --faint:#7d7d87; --line:#b6b6bf;
+    --hi:#8fd3ff; --lo:#ffb38f; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--dim);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body.sitting { overflow:hidden; user-select:none; -webkit-user-select:none; }
+  a { color:var(--word); }
+  button { font:inherit; color:var(--word); background:transparent; border:1px solid #585860;
+    border-radius:0.25rem; min-height:44px; padding:0.4rem 1rem; cursor:pointer; }
+  button.primary { border-color:var(--word); }
+  button:focus-visible { outline:2px solid var(--hold); outline-offset:3px; }
+  .page { max-width:40rem; margin:0 auto; padding:2.5rem 1.25rem 4rem; line-height:1.55; }
+  h1 { color:var(--word); font-size:2.2rem; letter-spacing:0.04em; margin:0 0 0.2rem; }
+  h2 { color:var(--word); font-size:1.15rem; margin:2rem 0 0.5rem; }
+  .tag { color:var(--faint); margin:0 0 1.5rem; }
+  label { display:flex; gap:0.5rem; align-items:center; margin:0.8rem 0; }
+  small, .faint { color:var(--faint); }
+  table { border-collapse:collapse; width:100%; margin:0.5rem 0; font-variant-numeric:tabular-nums; }
+  td, th { text-align:left; padding:0.3rem 0.5rem 0.3rem 0; border-bottom:1px solid #26262b; }
+  th { color:var(--faint); font-weight:400; }
+  .verdict { color:var(--word); font-size:1.15rem; margin:1rem 0; }
+  pre { white-space:pre-wrap; background:#16161a; padding:0.75rem; border-radius:0.25rem; color:var(--word); }
+  .row { display:flex; gap:0.75rem; flex-wrap:wrap; margin-top:1rem; }
+
+  #sit { position:fixed; inset:0; display:none; place-items:center; touch-action:none; }
+  body.sitting #sit { display:grid; }
+  body.sitting .page { display:none; }
+  #cue { text-align:center; padding:1rem; position:relative; z-index:1; pointer-events:none; }
+  #word { margin:0; line-height:1; font-weight:700; font-size:clamp(2rem, min(15vw, 20vh), 10rem);
+    letter-spacing:0.04em; color:var(--dim); }
+  #sub, #status, #hint { margin:0.6rem 0 0; font-size:clamp(1rem, 3vh, 1.4rem); }
+  #hint, #count { color:var(--faint); }
+  #count { position:absolute; right:1rem; top:1rem; }
+  #quit { position:absolute; left:1rem; top:0.6rem; z-index:2; }
+  #bar { position:absolute; left:0; bottom:0; height:max(2px, 0.5vh); width:0; background:var(--line); }
+  #trace { position:absolute; inset:0; width:100%; height:100%; opacity:0.55; }
+  #next { position:absolute; bottom:1.5rem; z-index:2; }
+  body.armed #word { color:var(--word); }
+  body.holding #word { color:var(--hold); }
+  body.sealed #word { color:var(--faint); }
+  body.holding #hint, body.holding #next, body.armed #next, body.holding #quit { visibility:hidden; }
+</style>
+</head>
+<body>
+<div class="page" id="intro">
+  <h1>antenna</h1>
+  <p class="tag">Can you nudge a random stream?</p>
+  <p>Your browser's cryptographic random generator produces 20 bits a second, and it only runs while you hold. Each
+     round tells you to push the stream <b style="color:var(--hi)">HI</b> (more ones) or
+     <b style="color:var(--lo)">LO</b> (more zeros). Hold Space, or press and hold the screen, for 5 seconds
+     and will it in that direction.</p>
+  <p>A run is 20 holds, 10 HI and 10 LO in a shuffled order, about 3 minutes in all. At the end the HI holds
+     are compared with the LO holds using a permutation test. If nothing is there, the page says so. That is the
+     usual result, and it's a fine one.</p>
+  <label><input type="checkbox" id="opt-trace" checked> Show the stream while holding (a random walk: up for a 1,
+    down for a 0)</label>
+  <label><input type="checkbox" id="opt-feedback" checked> Show my score after each hold</label>
+  <div class="row"><button class="primary" id="start">Start a run</button></div>
+  <div id="history"></div>
+  <h2>What this is, and isn't</h2>
+  <p>This page is a demo of <a href="https://github.com/4-R-C-4-N-4/antenna" rel="noopener">antenna</a>, an open
+     experiment that asks whether intention can bias a random source and whether a blind decoder could ever read
+     it. The real instrument runs locally. Assignments are committed by hash before any hold. Every bit goes to an
+     append-only, hash-chained log. Outcomes stay hidden until a pre-registered session is complete. Peeking is
+     recorded.</p>
+  <p>This page has none of those safeguards. Bits come from <code>crypto.getRandomValues</code>, scores live in
+     your browser, and nothing is sent anywhere. The page makes no network requests. Use it to get a feel for
+     the task, not as evidence.</p>
+  <p class="faint">Releasing early or switching tabs during a hold uses up that slot, as in the real thing. Those
+     holds are left out of the score.</p>
+</div>
+
+<div class="page" id="results" hidden></div>
+
+<main id="sit" aria-live="polite">
+  <canvas id="trace" aria-hidden="true"></canvas>
+  <button id="quit" type="button">Quit</button>
+  <div id="count"></div>
+  <div id="cue">
+    <h1 id="word"></h1>
+    <p id="sub"></p>
+    <p id="status" role="status"></p>
+    <p id="hint"></p>
+  </div>
+  <button id="next" type="button">Next</button>
+  <div id="bar" aria-hidden="true"></div>
+</main>
+
+<script>
+"use strict";
+(function () {
+  const RATE = 20, HOLD_BITS = 100, PER_ARM = 10;
+  const REPO = "https://github.com/4-R-C-4-N-4/antenna";
+  const $ = (id) => document.getElementById(id);
+  const store = (() => { try { return window.localStorage; } catch (e) { return null; } })();
+
+  // --- randomness ---------------------------------------------------------
+  const u32 = new Uint32Array(1);
+  function randBit() { crypto.getRandomValues(u32); return u32[0] & 1; }   // drawn at the moment of sampling
+  function randInt(n) {                                                   // unbiased 0..n-1
+    const lim = Math.floor(0x100000000 / n) * n;
+    do { crypto.getRandomValues(u32); } while (u32[0] >= lim);
+    return u32[0] % n;
+  }
+  function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = randInt(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+  // --- state ---------------------------------------------------------------
+  let opts, slots, idx, results, phase = "idle";
+  let hold = null;            // {bits, t0, timer, input}
+  let keyDown = false;        // Space held (any repeat ignored)
+  let pointerId = null;
+
+  function setPhase(p) {
+    phase = p;
+    document.body.className = "sitting " + p;
+  }
+
+  function startRun() {
+    opts = { trace: $("opt-trace").checked, feedback: $("opt-feedback").checked };
+    const arms = [];
+    for (let i = 0; i < PER_ARM; i++) arms.push(1, 0);
+    slots = shuffle(arms);
+    idx = -1; results = [];
+    $("results").hidden = true;
+    sizeCanvas();
+    nextSlot();
+  }
+
+  function nextSlot() {
+    if (keyDown || pointerId !== null) return;      // a key still held cannot start the next slot
+    idx++;
+    if (idx >= slots.length) return finish();
+    const hi = slots[idx] === 1;
+    setPhase("armed");
+    $("word").textContent = hi ? "HI" : "LO";
+    $("word").style.color = "";
+    $("sub").textContent = hi ? "push the stream up" : "push the stream down";
+    $("status").textContent = "";
+    $("hint").textContent = "hold space, or press and hold the screen";
+    $("count").textContent = (idx + 1) + " / " + slots.length;
+    $("bar").style.width = "0";
+    $("next").textContent = "Next";
+    clearTrace();
+  }
+
+  function press(input) {
+    if (phase !== "armed") return;
+    setPhase("holding");
+    hold = { bits: [], t0: performance.now(), input: input, timer: 0 };
+    tick();
+  }
+
+  // Draw every bit that is already due. Browsers may delay timers, so a hold is
+  // always 5 s of wall time, and a release after the last deadline is too late to count.
+  function catchUp() {
+    while (hold.bits.length < HOLD_BITS && performance.now() + 1 >= hold.t0 + hold.bits.length * 1000 / RATE) {
+      hold.bits.push(randBit());
+    }
+  }
+
+  function tick() {
+    if (!hold) return;
+    catchUp();
+    $("bar").style.width = (100 * hold.bits.length / HOLD_BITS) + "%";
+    if (opts.trace) drawTrace(hold.bits, slots[idx] === 1);
+    if (hold.bits.length >= HOLD_BITS) return seal(true, null);
+    const nextDue = hold.t0 + hold.bits.length * 1000 / RATE;
+    hold.timer = setTimeout(tick, Math.max(0, nextDue - performance.now()));
+  }
+
+  function abort(reason) {
+    if (phase !== "holding") return;
+    catchUp();
+    if (hold.bits.length >= HOLD_BITS) seal(true, null);
+    else seal(false, reason);
+  }
+
+  function seal(completed, reason) {
+    clearTimeout(hold.timer);
+    const target = slots[idx];
+    const ones = hold.bits.reduce((a, b) => a + b, 0);
+    const n = hold.bits.length;
+    results.push({ target, completed, reason, n, ones });
+    hold = null;
+    setPhase("sealed");
+    if (completed) {
+      const hits = target === 1 ? ones : n - ones;
+      $("status").textContent = opts.feedback
+        ? `sealed · ${ones} ones of ${n} · ${hits} with you`
+        : "sealed";
+    } else {
+      $("status").textContent = (reason === "release" ? "released early" : "focus lost") + " · slot used";
+    }
+    $("hint").textContent = idx + 1 < slots.length ? "release, then enter or Next" : "release, then enter for results";
+    $("next").textContent = idx + 1 < slots.length ? "Next" : "Results";
+  }
+
+  function quit() {
+    if (hold) { clearTimeout(hold.timer); hold = null; }
+    phase = "idle";
+    document.body.className = "";
+    renderHistory();
+  }
+
+  // --- input ---------------------------------------------------------------
+  window.addEventListener("keydown", (e) => {
+    if (!document.body.classList.contains("sitting")) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (e.repeat || keyDown) return;
+      keyDown = true;
+      press("key");
+    } else if (e.key === "Enter" && phase === "sealed") {
+      e.preventDefault(); nextSlot();
+    } else if (e.key === "Escape" && phase !== "holding") {
+      quit();
+    }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.code !== "Space") return;
+    keyDown = false;
+    if (hold && hold.input === "key") abort("release");
+  });
+  const sit = $("sit");
+  sit.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button") || phase !== "armed" || pointerId !== null) return;
+    pointerId = e.pointerId;
+    try { sit.setPointerCapture(e.pointerId); } catch (err) { /* capture is best effort */ }
+    press("pointer");
+  });
+  function pointerEnd(e) {
+    if (e.pointerId !== pointerId) return;
+    pointerId = null;
+    if (hold && hold.input === "pointer") abort("release");
+  }
+  sit.addEventListener("pointerup", pointerEnd);
+  sit.addEventListener("pointercancel", pointerEnd);
+  sit.addEventListener("lostpointercapture", pointerEnd);
+  window.addEventListener("blur", () => { keyDown = false; abort("focus"); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { keyDown = false; abort("focus"); } });
+  $("next").addEventListener("click", () => { if (phase === "sealed") nextSlot(); else if (phase === "armed") { /* ignore */ } });
+  $("quit").addEventListener("click", quit);
+  $("start").addEventListener("click", startRun);
+
+  // --- trace -----------------------------------------------------------------
+  const cv = $("trace"), cx = cv.getContext("2d");
+  function sizeCanvas() {
+    const r = window.devicePixelRatio || 1;
+    cv.width = Math.floor(innerWidth * r); cv.height = Math.floor(innerHeight * r);
+  }
+  window.addEventListener("resize", () => { if (phase !== "idle") sizeCanvas(); });
+  function clearTrace() { cx.clearRect(0, 0, cv.width, cv.height); }
+  function drawTrace(bits, hi) {
+    const w = cv.width, h = cv.height, mid = h / 2, step = w / HOLD_BITS;
+    const amp = (h * 0.4) / Math.sqrt(HOLD_BITS) / 1.5;      // ~1.5 sd of a full walk reaches 40% height
+    clearTrace();
+    cx.lineWidth = Math.max(1, (window.devicePixelRatio || 1) * 1.5);
+    cx.strokeStyle = "#2a2a30";
+    cx.beginPath(); cx.moveTo(0, mid); cx.lineTo(w, mid); cx.stroke();
+    cx.strokeStyle = hi ? "#8fd3ff" : "#ffb38f";
+    cx.beginPath(); cx.moveTo(0, mid);
+    let s = 0;
+    for (let i = 0; i < bits.length; i++) { s += bits[i] ? 1 : -1; cx.lineTo((i + 1) * step, mid - s * amp); }
+    cx.stroke();
+  }
+
+  // --- statistics --------------------------------------------------------------
+  function erfc(x) {   // Numerical Recipes erfcc, |error| < 1.2e-7
+    const z = Math.abs(x), t = 1 / (1 + 0.5 * z);
+    const r = t * Math.exp(-z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 +
+      t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
+    return x >= 0 ? r : 2 - r;
+  }
+  const twoSidedP = (z) => erfc(Math.abs(z) / Math.SQRT2);
+  function permutationP(hiFr, loFr, draws) {
+    const all = hiFr.concat(loFr), nh = hiFr.length, mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+    const d = Math.abs(mean(hiFr) - mean(loFr));
+    let ge = 0;
+    const a = all.slice();
+    for (let k = 0; k < draws; k++) {
+      for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+      let sh = 0; for (let i = 0; i < nh; i++) sh += a[i];
+      const dd = Math.abs(sh / nh - (sum(a) - sh) / (a.length - nh));
+      if (dd >= d - 1e-12) ge++;
+    }
+    return (1 + ge) / (1 + draws);
+  }
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const pct = (x) => (100 * x).toFixed(1) + "%";
+  const fmtP = (p) => p < 0.001 ? "< 0.001" : p.toFixed(3);
+
+  function summarize(rs) {
+    const done = rs.filter((r) => r.completed);
+    const hi = done.filter((r) => r.target === 1), lo = done.filter((r) => r.target === 0);
+    const hiOnes = sum(hi.map((r) => r.ones)), hiN = sum(hi.map((r) => r.n));
+    const loOnes = sum(lo.map((r) => r.ones)), loN = sum(lo.map((r) => r.n));
+    const hits = hiOnes + (loN - loOnes), n = hiN + loN;
+    const rate = n ? hits / n : NaN;
+    const z = n ? (hits - n / 2) / Math.sqrt(n / 4) : NaN;
+    const half = n ? 1.96 * Math.sqrt(0.25 / n) : NaN;
+    return { done, hi, lo, hiOnes, hiN, loOnes, loN, hits, n, rate, z, pz: twoSidedP(z), half,
+             aborted: rs.length - done.length };
+  }
+
+  function verdict(p) {
+    if (!(p >= 0)) return "Not enough completed holds to test.";
+    if (p < 0.01) return "Unusual: a difference this large turns up by chance less than 1 time in 100. One run still proves nothing. Do several more runs and see whether it holds up.";
+    if (p < 0.05) return "Suggestive, but chance produces a result like this about 1 run in 20. Run it again.";
+    return "Consistent with chance. That's the expected result, and most people get it. The stream didn't separate by intention here.";
+  }
+
+  function finish() {
+    const s = summarize(results);
+    let p = NaN, d = NaN;
+    if (s.hi.length >= 2 && s.lo.length >= 2) {
+      const hiFr = s.hi.map((r) => r.ones / r.n), loFr = s.lo.map((r) => r.ones / r.n);
+      d = sum(hiFr) / hiFr.length - sum(loFr) / loFr.length;
+      p = permutationP(hiFr, loFr, 10000);
+    }
+    saveRun({ at: new Date().toISOString(), hiOnes: s.hiOnes, hiN: s.hiN, loOnes: s.loOnes, loN: s.loN, p: p, aborted: s.aborted });
+    phase = "idle";
+    document.body.className = "";
+    const share = `antenna: HI holds ${pct(s.hiOnes / s.hiN)} ones, LO holds ${pct(s.loOnes / s.loN)} ones `
+      + `(${s.n} bits), separation p = ${fmtP(p)}. ${p < 0.05 ? "Hmm." : "Consistent with chance."} Try it: ${location.href.split("#")[0]}`;
+    const el = $("results");
+    el.hidden = false;
+    el.innerHTML = "";
+    const h = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; el.appendChild(e); return e; };
+    h("h1", "your run");
+    h("p", verdict(p), "verdict");
+    const t = h("table");
+    const rows = [
+      ["", "ones", "bits", "ones %"],
+      ["HI holds (" + s.hi.length + ")", s.hiOnes, s.hiN, s.hiN ? pct(s.hiOnes / s.hiN) : "n/a"],
+      ["LO holds (" + s.lo.length + ")", s.loOnes, s.loN, s.loN ? pct(s.loOnes / s.loN) : "n/a"],
+    ];
+    rows.forEach((r, i) => { const tr = t.insertRow(); r.forEach((c) => { const cell = document.createElement(i ? "td" : "th"); cell.textContent = c; tr.appendChild(cell); }); });
+    h("p", `HI − LO separation: ${isNaN(d) ? "n/a" : (100 * d).toFixed(2) + " points"}; permutation p = ${isNaN(p) ? "n/a" : fmtP(p)} `
+      + "(10,000 relabellings of your completed holds).");
+    h("p", `Bits that went your way: ${s.hits} of ${s.n} (${pct(s.rate)}, 95% interval ±${(100 * s.half).toFixed(1)} points; `
+      + `chance is 50%). Holds released early or interrupted: ${s.aborted}.`, "faint");
+    h("p", "With 2,000 bits, a run can only detect a lean of roughly 3 percentage points or more. Real effects claimed in the "
+      + "literature are far smaller, which is why the actual experiment pools many sessions.", "faint");
+    h("h2", "share");
+    h("pre", share);
+    const row = h("div", null, "row");
+    const copy = document.createElement("button"); copy.textContent = "Copy"; row.appendChild(copy);
+    copy.addEventListener("click", () => { navigator.clipboard && navigator.clipboard.writeText(share).then(() => { copy.textContent = "Copied"; }); });
+    const again = document.createElement("button"); again.className = "primary"; again.textContent = "Another run"; row.appendChild(again);
+    again.addEventListener("click", () => { el.hidden = true; startRun(); });
+    const back = document.createElement("button"); back.textContent = "Back"; row.appendChild(back);
+    back.addEventListener("click", () => { el.hidden = true; renderHistory(); window.scrollTo(0, 0); });
+    $("intro").hidden = true;
+    window.scrollTo(0, 0);
+  }
+
+  // --- history (this browser only) ----------------------------------------------
+  function loadRuns() { try { return JSON.parse(store.getItem("antenna-demo-runs") || "[]"); } catch (e) { return []; } }
+  function saveRun(r) { if (!store) return; const runs = loadRuns(); runs.push(r); try { store.setItem("antenna-demo-runs", JSON.stringify(runs.slice(-200))); } catch (e) { /* full */ } }
+  function renderHistory() {
+    $("intro").hidden = false;
+    const el = $("history"); el.innerHTML = "";
+    const runs = loadRuns();
+    if (!runs.length) return;
+    const hiO = sum(runs.map((r) => r.hiOnes)), hiN = sum(runs.map((r) => r.hiN));
+    const loO = sum(runs.map((r) => r.loOnes)), loN = sum(runs.map((r) => r.loN));
+    const n = hiN + loN, hits = hiO + loN - loO, z = n ? (hits - n / 2) / Math.sqrt(n / 4) : NaN;
+    const h2 = document.createElement("h2"); h2.textContent = "your runs in this browser"; el.appendChild(h2);
+    const p = document.createElement("p");
+    p.textContent = `${runs.length} run${runs.length > 1 ? "s" : ""}, ${n} bits. HI ${pct(hiO / hiN)} ones, LO ${pct(loO / loN)} ones; `
+      + `${pct(hits / n)} went your way (z = ${z.toFixed(2)}, p = ${fmtP(twoSidedP(z))}). Pooling runs you chose to keep is exploratory.`;
+    el.appendChild(p);
+    const clr = document.createElement("button"); clr.textContent = "Forget these runs";
+    clr.addEventListener("click", () => { store.removeItem("antenna-demo-runs"); renderHistory(); });
+    el.appendChild(clr);
+  }
+  renderHistory();
+})();
+</script>
+</body>
+</html>
