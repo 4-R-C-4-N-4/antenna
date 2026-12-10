@@ -5,6 +5,9 @@ random source, a press-and-hold to will a bit, and (later) a blind decoder
 with a local LLM prior that tries to recover what you are willing from the
 bits alone. If there is no signal, it says so.
 
+Try the browser demo: https://4-r-c-4-n-4.github.io/antenna/ (20 holds,
+then a test against chance; not part of the experiment's data).
+
 - [GOALS.md](GOALS.md): why, hypotheses, what success looks like
 - [docs/psychic-antenna-code-spec.md](docs/psychic-antenna-code-spec.md):
   what we are building and in what order (section 21 is the Phase 0 contract)
