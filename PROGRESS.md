@@ -103,10 +103,19 @@ specified in spec section 22. Codex review 11 is GREEN with minor fixes, and the
 are applied. Being built in three steps:
 
 1. `home_core.py`: operations layer (statuses, allowlisted list, fixed codes, reports,
-   plans, single-worker reservation). Implemented (8035990, 75c48be); review pending.
+   plans, single-worker reservation). Implemented and reviewed; review fixes in
+   75c48be and b7fd7ab.
 2. `home.py`: HTTP API, sitting handoff, shutdown and signals, `antenna home` CLI,
-   sitting-page return link. In progress.
-3. `web/home.html` plus real-browser QA, then a codex code review. Not started.
+   sitting-page return link. Implemented (a2933eb); parent-review fixes and the
+   missing section 22.7 tests in ac0afa3.
+3. `web/home.html`: implemented (0881522). Chromium QA against a real `antenna home`
+   process covered plan, start, holds with an early release, Back to home mid-slot,
+   continue, stop, return home, progress report, peek with typed confirmation, verify,
+   pooled report and quit (exit 0, lock released, `verify-log` ok). QA also found and
+   fixed a sitting-page bug: a cue painted while the tab was hidden could never be held.
+
+242 tests pass. Codex code review 5 is running; the feature is not cleared until it
+reports SHIP.
 
 The public demo is live at https://4-r-c-4-n-4.github.io/antenna/ and is linked
 from the main site's games section.
