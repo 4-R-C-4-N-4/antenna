@@ -73,6 +73,8 @@ class OpWorker:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self._released = threading.Condition(self._lock)
+        self._stopped = False
         self._held = False
         self._kind: str | None = None
         self._shutting_down = False
@@ -95,6 +97,7 @@ class OpWorker:
         with self._lock:
             self._held = False
             self._kind = None
+            self._released.notify_all()
 
     @property
     def busy(self) -> str | None:
@@ -109,6 +112,9 @@ class OpWorker:
 
     def run(self, reservation: Reservation, fn: Callable[..., Any], *args, **kwargs) -> Any:
         """Execute fn(*args, **kwargs) on the worker thread; re-raise its exception here."""
+        with self._lock:
+            if self._stopped:
+                raise RuntimeError("the operation worker has stopped")
         box: dict[str, Any] = {}
         done = threading.Event()
 
@@ -135,12 +141,24 @@ class OpWorker:
 
     # -- shutdown (section 22.2) ------------------------------------------
 
-    def shutdown(self) -> None:
-        """Refuse new reservations; let an admitted op finish; stop the thread."""
+    def request_shutdown(self) -> None:
+        """Refuse new reservations from now on. A held reservation keeps working."""
         with self._lock:
             self._shutting_down = True
+
+    def shutdown(self, timeout: float | None = None) -> bool:
+        """Refuse new reservations, wait until the held one (if any) is released,
+        then stop the thread. A held reservation can still ``run`` until it is
+        released, so a sitting can make its final writes. Returns False if the
+        reservation was still held after ``timeout`` (the thread is left running)."""
+        with self._lock:
+            self._shutting_down = True
+            if not self._released.wait_for(lambda: not self._held, timeout):
+                return False
+            self._stopped = True
         self._queue.put(None)
         self._thread.join()
+        return True
 
 
 # --------------------------------------------------------------------------
@@ -327,7 +345,9 @@ def report_one(dd: DataDir, sid: str, peek: Any, confirm: Any, clock: Clock) -> 
     if sid in rep.ineligible:
         code = _ineligible_code(dd, sid, peeked=peek)
         return {"ok": False, "code": code, "text": CODE_TEXT[code]}
-    lines = rep.session_lines.get(sid, []) + [INTERPRETATION]
+    lines = list(rep.session_lines.get(sid, []))
+    if not rep.sessions.get(sid, {}).get("progress_only"):
+        lines.append(INTERPRETATION)  # outcomes are shown
     return {"ok": True, "lines": lines}
 
 

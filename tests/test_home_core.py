@@ -107,8 +107,9 @@ def test_opworker_concurrent_reserve_gives_exactly_one():
             t.join()
         granted = [r for r in results if r is not None]
         assert len(granted) == 1
+        w.release(granted[0])
     finally:
-        w.shutdown()
+        w.shutdown(timeout=2)
 
 
 def test_opworker_shutdown_refuses_new_work_but_finishes_admitted_op():
@@ -136,9 +137,48 @@ def test_opworker_shutdown_refuses_new_work_but_finishes_admitted_op():
     assert w.reserve("operation") is None  # shutting down
     done.set()
     t.join(2)
+    assert w.busy == "shutting_down"  # still refusing new work while the admitted op winds down
+    w.release(r)
     shutdown_thread.join(2)
+    assert not shutdown_thread.is_alive()
     assert result_holder["value"] == "finished"
     assert w.busy == "shutting_down"
+
+
+def test_opworker_held_reservation_can_still_run_after_shutdown_request():
+    # A sitting keeps its reservation across calls; its final writes come after
+    # the shutdown request (section 22.2) and must not hang.
+    w = home_core.OpWorker()
+    r = w.reserve("sitting")
+    stopper = threading.Thread(target=w.shutdown)
+    stopper.start()
+    stopper.join(0.2)
+    assert stopper.is_alive()  # shutdown waits for the held reservation
+    box = {}
+    t = threading.Thread(target=lambda: box.setdefault("v", w.run(r, lambda: "final writes")))
+    t.start()
+    t.join(2)
+    assert box.get("v") == "final writes"
+    w.release(r)
+    stopper.join(2)
+    assert not stopper.is_alive()
+    with pytest.raises(RuntimeError):
+        w.run(r, lambda: None)  # after stop: an error, never a hang
+
+
+def test_progress_only_report_shows_progress_and_no_caveat(dd, clock):
+    src = DeterministicSource(1)
+    sid = make_session(dd, clock, src, session_id="PR", hi=2, lo=2, baseline=0, hold_bits=3)
+    c = controller(dd, sid, src, clock)
+    c.start_sitting()
+    complete_hold(c, clock)
+    c.stop("user_stop")
+    res = home_core.report_one(dd, sid, False, None, clock)
+    assert res["ok"]
+    text = "\n".join(res["lines"])
+    assert "[in progress] attempted 1/4" in text
+    assert home_core.INTERPRETATION not in text  # no outcomes shown, so no caveat
+    _no_leaks(res)
 
 
 # --- session_list: statuses ------------------------------------------------

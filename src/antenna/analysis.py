@@ -229,13 +229,15 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
                     by_reason[r["reason"]] = by_reason.get(r["reason"], 0) + 1
                 rep.sessions[sid] = {"label": "in progress", "progress_only": True, "peeks": sd.peeks}
                 reasons = ", ".join(f"{k} {v}" for k, v in sorted(by_reason.items()))
-                rep.lines.append(
+                progress = (
                     f"Session {sid}  [in progress] attempted {sd.attempted}/{len(sd.slots)}, "
                     f"completed {len(sd.holds)}, aborted {len(sd.aborted)}"
                     + (f" ({reasons})" if reasons else "")
                     + f"; peeks {sd.peeks}"
                     + " - outcomes hidden until complete (use --peek; it is recorded)"
                 )
+                rep.lines.append(progress)
+                rep.session_lines[sid] = [progress]
                 continue
             # Record the peek and checkpoint it BEFORE any outcome is computed or shown.
             log = ChainLog(dd.public_path(sid), sid, clock)
