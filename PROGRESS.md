@@ -72,6 +72,8 @@ layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 | Browser/terminal migration follow-up | SHIP after fixes | fixed terminal cue sequencing and Ctrl-modified Space release; both regression-tested |
 | Spec review 8 (section 22, session home) | BLOCKED | section 22 rewritten; three Phase 0 defects it found were fixed and regression-tested (peek re-verification, unhashable `input_modes`, stream failing during attach) (4c4094e) |
 | Spec review 9 | BLOCKED (2 new) | fixed diagnostics for ineligible reports, `/sit` on a session that recovery completes (c22aece) |
+| Spec review 10 | BLOCKED (2 new) | pooled report built from fixed codes; checkpoint preflight before `/api/plans` (66843c3) |
+| Spec review 11 | GREEN with minor fixes | minors applied: per-row I/O failures, failure after handoff, caveat in every report, `location.assign` |
 
 Known limitation (documented, not fixed): if a torn-tail repair is itself
 interrupted while writing its audit record *and* the half-written audit
@@ -97,7 +99,8 @@ actual sittings; a PTY verifies the exchange, not an emulator's behavior.
 
 `antenna home` is a browser page for managing sessions in one data
 directory: list, plan, start or continue, verify, repair and report. It is
-specified in spec section 22 and is going through codex review. Not built yet.
+specified in spec section 22. Codex review 11 is GREEN with minor fixes, and the minors
+are applied. Ready to build; not started.
 
 ## Public demo
 

@@ -1,6 +1,6 @@
 # Psychic antenna: code specification
 
-Status: draft v11 (section 22 adds the session home page; v10 replaced Tk with web and terminal front ends; earlier:
+Status: draft v11 (section 22 adds the session home page, codex review 11 GREEN with minor fixes, applied; v10 replaced Tk with web and terminal front ends; earlier:
 six spec reviews, review 6 verdict GREEN, see `docs/reviews/`), ready to implement Phase 0
 Goals: [`GOALS.md`](../GOALS.md) (why, hypotheses, success criteria)
 Background: *Psychic Antenna Survey and Architecture*
@@ -1163,6 +1163,12 @@ operations. Where the two differ, section 21 wins.
 
   After that the sitting server closes, the worker stops, the lock is
   released and the process exits 0.
+- **Failure after handoff.** If the sitting stops on a write or
+  entropy-read error after `/sit` has replied, the runner's failure path
+  ends the sitting. The sitting page shows the failure and the home link.
+  The sitting server closes and the reservation is released. The worker
+  keeps serving, and the list then shows the session as
+  `needs recovery` or `torn`.
 - **Process death** (SIGKILL, power loss) is the section 21.6 crash
   case. The next Start runs the same additive recovery as `session run`,
   and the interrupted slot gets exactly one terminal record.
@@ -1193,7 +1199,8 @@ disabled. The banner offers **Repair checkpoint log**, which is
    that ended without showing a slot.
 
 When the plan record cannot be read (statuses 1 to 3), only the id and
-status are shown.
+status are shown. An I/O error while reading one session's files makes
+that row `failed` (code `io_error`); the other rows still list.
 
 **Start or Continue** is offered only when the status is `planned`,
 `in progress` or `needs recovery`, the plan is `v` 2 or later (Tk-era
@@ -1234,8 +1241,9 @@ keep Report and Verify. The server applies the same rules to a direct
 - **No report response ever uses `Report.text()` or `Report.ineligible`
   text.** Single and pooled responses are built from the per-session
   lines of the sessions that were eligible in that `analyze` call, the
-  pooled block when there is one, and a fixed code for every ineligible
-  session. Ineligibility text can name a quarantine file.
+  pooled block when there is one, a fixed code for every ineligible
+  session, and the section 21.8 interpretation caveat whenever any outcome
+  is shown. Ineligibility text can name a quarantine file.
 - **Peek** is offered only for a session whose status is `in progress`
   or `planned` and that verifies cleanly. A peek request for any other
   session is 409 `{code: "not_eligible"}` and writes nothing; verification
@@ -1317,8 +1325,9 @@ its checkpoint), and these are reported and recovered as there.
    `WebFrontEnd` with its own port and token. It opens no browser and writes no launch file. A bind
    failure is 500 `{code: "bind_failed"}`, and the reservation is released.
 2. The reply to the initiating `/sit` request alone carries
-   `{url}`, the sitting's private URL. The page replaces its own location
-   with it (`location.replace`). The URL is never logged, stored or sent to
+   `{url}`, the sitting's private URL. The page navigates to it with
+   `location.assign`, which keeps home in the tab's history, so Back
+   returns there even after the sitting server has stopped. The URL is never logged, stored or sent to
    any other tab.
 3. The 60 s attach timeout of section 21.9 applies. Without an attach the
    sitting ends without showing a slot, the sitting server closes and the
@@ -1332,7 +1341,8 @@ its checkpoint), and these are reported and recovered as there.
    sitting origin's `sessionStorage`, which survives a reload. The page
    shows a token-free link to the home origin when the sitting ends,
    when its stream is lost before a final view, and when a reloaded page
-   cannot attach. Back on home, the page takes its token from
+   cannot attach. A reload after the sitting server has stopped cannot
+   load anything; Back or the printed home URL returns home. Back on home, the page takes its token from
    `sessionStorage`, which is per origin and per tab. While `busy` is still `"sitting"`
    during teardown, the page polls `GET /api/state` every 250 ms for up
    to 10 s before loading the list. A tab without a stored token shows
@@ -1396,6 +1406,11 @@ The `--ui term` sitting is not offered from home.
   sitting page shows the home link. A stream that fails while
   sending headers ends the sitting. The home token is rejected by the
   sitting server and the sitting token by home.
+- **Failures:** an unreadable session file gives one `failed` row while
+  the other rows list. An entropy-read error injected mid-sitting ends the
+  sitting and releases the reservation, after which the list shows the
+  session needing recovery. Single and pooled outcome reports include the
+  interpretation caveat.
 - **Real browser:** one smoke run that lists sessions, creates a plan,
   sits two slots, returns to the list in the same tab, and reopens home
   in a new tab from the printed URL.
