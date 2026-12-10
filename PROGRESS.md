@@ -100,7 +100,16 @@ actual sittings; a PTY verifies the exchange, not an emulator's behavior.
 `antenna home` is a browser page for managing sessions in one data
 directory: list, plan, start or continue, verify, repair and report. It is
 specified in spec section 22. Codex review 11 is GREEN with minor fixes, and the minors
-are applied. Ready to build; not started.
+are applied. Being built in three steps:
+
+1. `home_core.py`: operations layer (statuses, allowlisted list, fixed codes, reports,
+   plans, single-worker reservation). Implemented (8035990, 75c48be); review pending.
+2. `home.py`: HTTP API, sitting handoff, shutdown and signals, `antenna home` CLI,
+   sitting-page return link. In progress.
+3. `web/home.html` plus real-browser QA, then a codex code review. Not started.
+
+The public demo is live at https://4-r-c-4-n-4.github.io/antenna/ and is linked
+from the main site's games section.
 
 ## Public demo
 
