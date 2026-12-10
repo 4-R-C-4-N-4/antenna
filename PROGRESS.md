@@ -114,12 +114,23 @@ are applied. Being built in three steps:
    pooled report and quit (exit 0, lock released, `verify-log` ok). QA also found and
    fixed a sitting-page bug: a cue painted while the tab was hidden could never be held.
 
-242 tests pass locally. Codex code review 5: NOT READY (12 defects: signal handling
-and handoff cleanup, HTTP framing and status codes, store reads off the worker, a
-failure view after handoff, page gaps, weak tests). Fixes are in progress on branches
-home-fix-a (HTTP/lifecycle) and home-fix-b (operations layer and page). CI on macOS
-fails the home subprocess signal test; that is part of home-fix-a. Not cleared to use
-until a follow-up review reports SHIP.
+272 tests pass locally after merging home-fix-a/home-fix-b and adding cross-layer
+acceptance tests. Codex code review 5 (NOT READY, 12 defects) was followed by review
+6 (NOT READY: remaining partial fixes and five new fault paths). Fixes are in
+progress on home-fix-c (CLI cleanup/exit codes/collisions) and home-fix-d
+(HTTP response draining/validation/page and blindness tests).
+
+A real macOS diagnostic (Actions run 48670749442) proved the startup stall is a
+35-second reverse-DNS lookup in `HTTPServer.server_bind`/`socket.getfqdn`, not
+stdout buffering. home-fix-d will bind numeric loopback without DNS. The new
+full-handoff test now sends heartbeats, and the browser-test helper tolerates
+macOS ENOTCONN when closing a stream already closed by the server.
+
+The wheel was built and installed non-editably in a fresh venv outside the
+checkout; `doctor`, packaged home page lookup, and Chromium plan/start/two completed
+holds/return/report/quit all passed. The resulting scratch logs verify. None of
+these smoke-test holds count toward real Phase 0 acceptance. Not cleared until a
+follow-up review reports SHIP and three-platform CI passes.
 
 The public demo is live at https://4-r-c-4-n-4.github.io/antenna/ and is linked
 from the main site's games section.
