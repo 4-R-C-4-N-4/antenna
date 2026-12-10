@@ -15,7 +15,7 @@ from antenna.store import read_log
 from antenna.verify import verify_session
 from conftest import REALTIME_LATENESS_MS, REALTIME_RATE, make_session
 from test_home_http import req
-from test_web import Browser
+from test_web import Browser, keep_alive
 
 
 @pytest.fixture
@@ -49,6 +49,8 @@ def test_complete_every_slot_over_the_real_handoff(home, dd):
     sid, b = start(home, dd)
     assert b.open_stream() == 200
     b.view("ready")
+    alive_stop = threading.Event()
+    threading.Thread(target=keep_alive, args=(b, alive_stop), daemon=True).start()
     for slot in range(2):
         b.post("next")
         armed = b.wait(lambda: any(v["phase"] == "armed" and v["count"] == f"{slot+1} / 2" for v in b.views))
@@ -63,6 +65,7 @@ def test_complete_every_slot_over_the_real_handoff(home, dd):
         b.post("release", "pointer", armed["seq"])
     final = b.view("complete")
     b.ack(final)
+    alive_stop.set()
     idle(home)
     status, listing = req(home, "GET", "/api/sessions")
     assert status == 200

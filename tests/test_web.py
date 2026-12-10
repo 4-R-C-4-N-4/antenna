@@ -74,8 +74,15 @@ class Browser:
     def drop_stream(self):
         import socket
 
-        self.stream_sock.shutdown(socket.SHUT_RDWR)
-        self.stream_sock.close()
+        try:
+            self.stream_sock.shutdown(socket.SHUT_RDWR)
+        except OSError as exc:
+            import errno
+
+            if exc.errno != errno.ENOTCONN:  # macOS reports this after the server closes its stream
+                raise
+        finally:
+            self.stream_sock.close()
 
     def wait(self, pred, timeout=5.0):
         end = time.monotonic() + timeout
