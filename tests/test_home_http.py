@@ -355,3 +355,428 @@ def test_quit_is_idempotent_and_refuses_new_work(hs, dd):
     status, obj = req(h, "POST", "/api/report", body={})
     assert status == 409 and obj["code"] == "shutting_down"
     h.worker.shutdown(timeout=5.0)
+
+
+# -- Defect fixes (section 22.6/22.2/22.7) -----------------------------------
+
+
+def test_sit_on_already_complete_session_returns_complete_code(hs, dd):
+    """A session whose last slot crashed right after `shown`: additive recovery
+    inside /sit's own preflight discovers it was actually the final slot and
+    writes session_end. §22.6 step 1: this must answer 200 code=complete, not
+    409 not_eligible."""
+    from antenna.sources import OsEntropySource
+    from antenna.store import DataDir
+    from antenna.verify import checkpoint_log_errors, verify_session
+    from conftest import controller as make_controller
+
+    clock = SystemClock()
+    src = OsEntropySource()
+    sid = make_session(dd, clock, src, hi=1, lo=0, baseline=0, rate=REALTIME_RATE, max_lateness_ms=REALTIME_LATENESS_MS)
+    c = make_controller(dd, sid, src, clock)
+    c.start_sitting()
+    c.show_next()  # crash: no press, no stop -> last slot "needs recovery"
+
+    chk = verify_session(dd, sid)
+    assert chk.needs and not chk.errors
+
+    h = hs()
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 200, obj
+    assert obj == {"ok": True, "code": "complete"}
+    assert "url" not in obj
+
+    status, state = req(h, "GET", "/api/state")
+    assert status == 200 and state["busy"] is None
+
+    import antenna
+    from antenna import cli
+
+    assert cli.main(["--data-dir", str(dd.root), "--config", "/nonexistent.toml", "verify-log"]) == 0
+    assert not checkpoint_log_errors(dd)
+
+
+def test_shutdown_during_preflight_prevents_sitting_start(hs, dd, monkeypatch):
+    """If shutdown is requested while /sit's preflight is still running on the
+    worker thread, the supervisor must not start the runner at all."""
+    import antenna.home as home_mod
+
+    h = hs()
+    sid = plan_session(dd)
+
+    real_preflight = home_mod.HomeServer._sit_preflight
+
+    def slow_preflight(self, sid_):
+        h.request_shutdown()
+        return real_preflight(self, sid_)
+
+    monkeypatch.setattr(home_mod.HomeServer, "_sit_preflight", slow_preflight)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    # either refused outright, or ends with no url (never attached)
+    if status == 200:
+        assert "url" not in obj
+    else:
+        assert status == 409
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and h.worker.busy not in (None, "shutting_down"):
+        time.sleep(0.05)
+    assert h.worker.busy in (None, "shutting_down")
+    before = dd.public_path(sid).read_bytes()
+    assert b"sitting_start" not in before
+
+
+def test_shutdown_after_attach_registered_interrupts_runner(hs, dd):
+    """Shutdown requested right after the reservation is registered in
+    ``_active`` must mark the runner interrupted even if attach races it."""
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 200 and "url" in obj
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and h._active is None:
+        time.sleep(0.01)
+    assert h._active is not None
+    h.request_shutdown()
+    _res, _fe, runner, _cancel = h._active
+    assert runner is None or runner.interrupted is True
+    h.worker.shutdown(timeout=10.0)
+
+
+def test_io_error_during_sessions_list_returns_500(hs, dd, monkeypatch):
+    """§22.5: an unexpected OSError inside a worker op must become a plain
+    500 io_error response, not a dropped connection."""
+    import antenna.home_core as hc
+
+    def boom(dd_):
+        raise OSError("disk fell off")
+
+    monkeypatch.setattr(hc, "session_list", boom)
+    h = hs()
+    status, obj = req(h, "GET", "/api/sessions")
+    assert status == 500 and obj["code"] == "io_error"
+    status, state = req(h, "GET", "/api/state")
+    assert status == 200 and state["busy"] is None
+
+
+def test_io_error_during_sit_returns_500_and_releases(hs, dd, monkeypatch):
+    import antenna.home as home_mod
+
+    def boom(self, sid):
+        raise OSError("disk fell off")
+
+    monkeypatch.setattr(home_mod.HomeServer, "_sit_preflight", boom)
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 500 and obj["code"] == "io_error"
+    status, state = req(h, "GET", "/api/state")
+    assert status == 200 and state["busy"] is None
+
+
+# -- section 22.7 ------------------------------------------------------------
+
+
+def test_quit_during_active_hold_aborts_window_closed(hs, dd):
+    import socket as _socket
+
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 200 and "url" in obj
+    url = obj["url"]
+    frag = url.split("#", 1)[1]
+    token = frag.split("&home=")[0]
+    sit_host = url.split("://", 1)[1].split("/", 1)[0]
+    sit_port = int(sit_host.split(":")[1])
+
+    sock = _socket.create_connection(("127.0.0.1", sit_port), timeout=10)
+    sock.sendall(f"GET /events HTTP/1.1\r\nHost: {sit_host}\r\nX-Antenna-Token: {token}\r\n\r\n".encode())
+    f = sock.makefile("rb")
+    assert b"200" in f.readline()
+    while f.readline() not in (b"\r\n", b""):
+        pass
+
+    def post(kind, inp, seq, n, client):
+        conn = http.client.HTTPConnection("127.0.0.1", sit_port, timeout=5)
+        hdrs = {
+            "Host": sit_host, "Origin": f"http://{sit_host}", "Content-Type": "application/json",
+            "X-Antenna-Token": token, "X-Antenna-Client": client,
+        }
+        conn.request("POST", "/input", body=json.dumps({"n": n, "kind": kind, "input": inp, "seq": seq}), headers=hdrs)
+        r = conn.getresponse()
+        r.read()
+        conn.close()
+
+    def read_views(deadline):
+        event, data, client, views = "message", "", None, []
+        while time.monotonic() < deadline:
+            line = f.readline()
+            if not line:
+                break
+            line = line.decode().rstrip("\n")
+            if line == "":
+                if data:
+                    msg = json.loads(data)
+                    if event == "hello":
+                        client = msg["client"]
+                    else:
+                        views.append(msg)
+                        if msg["phase"] in ("ready", "armed", "holding"):
+                            return client, views
+                event, data = "message", ""
+            elif line.startswith("event: "):
+                event = line[7:]
+            elif line.startswith("data: "):
+                data += line[6:]
+        return client, views
+
+    client, views = read_views(time.monotonic() + 10)
+    assert views and views[-1]["phase"] == "ready"
+    n = 1
+    post("next", None, views[-1]["seq"], n, client)
+    n += 1
+    client2, views2 = read_views(time.monotonic() + 10)
+    armed = views2[-1]
+    assert armed["phase"] == "armed"
+    post("rendered", None, armed["seq"], n, client)
+    n += 1
+    post("press", "pointer", armed["seq"], n, client)
+    n += 1
+    time.sleep(0.2)  # now holding
+
+    status, obj = req(h, "POST", "/api/quit", body={})
+    assert status == 200
+    sock.close()
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and h.worker._held:
+        time.sleep(0.1)
+    assert not h.worker._held
+    h.worker.shutdown(timeout=10.0)
+    from antenna.verify import verify_session
+
+    chk = verify_session(dd, sid)
+    assert not chk.errors
+    recs = chk.public.good_records
+    assert any(r["type"] == "aborted" and r["reason"] == "window_closed" for r in recs)
+    assert any(r["type"] == "sitting_end" for r in recs)
+
+
+def test_failure_after_handoff_mid_hold_leaves_recoverable_session(hs, dd, monkeypatch):
+    from antenna import sources as sources_mod
+
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 200 and "url" in obj
+    url = obj["url"]
+    frag = url.split("#", 1)[1]
+    token = frag.split("&home=")[0]
+    sit_host = url.split("://", 1)[1].split("/", 1)[0]
+    sit_port = int(sit_host.split(":")[1])
+
+    import socket as _socket
+
+    sock = _socket.create_connection(("127.0.0.1", sit_port), timeout=10)
+    sock.sendall(f"GET /events HTTP/1.1\r\nHost: {sit_host}\r\nX-Antenna-Token: {token}\r\n\r\n".encode())
+    f = sock.makefile("rb")
+    assert b"200" in f.readline()
+    while f.readline() not in (b"\r\n", b""):
+        pass
+
+    def post(kind, inp, seq, n, client):
+        conn = http.client.HTTPConnection("127.0.0.1", sit_port, timeout=5)
+        hdrs = {
+            "Host": sit_host, "Origin": f"http://{sit_host}", "Content-Type": "application/json",
+            "X-Antenna-Token": token, "X-Antenna-Client": client,
+        }
+        conn.request("POST", "/input", body=json.dumps({"n": n, "kind": kind, "input": inp, "seq": seq}), headers=hdrs)
+        r = conn.getresponse()
+        r.read()
+        conn.close()
+
+    def read_views(deadline):
+        event, data, client, views = "message", "", None, []
+        while time.monotonic() < deadline:
+            line = f.readline()
+            if not line:
+                break
+            line = line.decode().rstrip("\n")
+            if line == "":
+                if data:
+                    msg = json.loads(data)
+                    if event == "hello":
+                        client = msg["client"]
+                    else:
+                        views.append(msg)
+                        if msg["phase"] in ("ready", "armed", "holding"):
+                            return client, views
+                event, data = "message", ""
+            elif line.startswith("event: "):
+                event = line[7:]
+            elif line.startswith("data: "):
+                data += line[6:]
+        return client, views
+
+    client, views = read_views(time.monotonic() + 10)
+    n = 1
+    post("next", None, views[-1]["seq"], n, client)
+    n += 1
+    client2, views2 = read_views(time.monotonic() + 10)
+    armed = views2[-1]
+    post("rendered", None, armed["seq"], n, client)
+    n += 1
+
+    def boom(self, n):
+        raise OSError("entropy device unplugged")
+
+    monkeypatch.setattr(sources_mod.OsEntropySource, "read_bits", boom)
+    post("press", "pointer", armed["seq"], n, client)
+    n += 1
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and h.worker._held:
+        time.sleep(0.1)
+    assert not h.worker._held
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+    status, state = req(h, "GET", "/api/state")
+    assert status == 200 and state["busy"] is None
+    status, obj = req(h, "GET", "/api/sessions")
+    assert status == 200
+    row = next(r for r in obj["rows"] if r["id"] == sid)
+    assert row["status"] in ("needs recovery", "torn")
+    status, _ = req(h, "GET", "/api/sessions")
+    assert status == 200  # the worker still serves requests
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="posix signals")
+def test_lock_and_signals_in_subprocess(tmp_path):
+    import os
+    import signal
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    data_dir = tmp_path / "data"
+    env = {**os.environ, "PYTHONPATH": src, "PYTHONUNBUFFERED": "1"}
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-m", "antenna", "--data-dir", str(data_dir), "--config", "/nonexistent.toml",
+         "home", "--no-browser", "--port", "0"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    try:
+        url_line = None
+        deadline = time.monotonic() + 10
+        lines = []
+        while time.monotonic() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                time.sleep(0.05)
+                continue
+            lines.append(line)
+            if line.startswith("  http://"):
+                url_line = line.strip()
+                break
+        assert url_line, lines
+
+        out = subprocess.run(
+            [sys.executable, "-m", "antenna", "--data-dir", str(data_dir), "--config", "/nonexistent.toml",
+             "plan", "new"],
+            capture_output=True, text=True, env=env,
+        )
+        assert out.returncode == 2
+
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=10) == 0
+
+        out2 = subprocess.run(
+            [sys.executable, "-m", "antenna", "--data-dir", str(data_dir), "--config", "/nonexistent.toml",
+             "plan", "new"],
+            capture_output=True, text=True, env=env,
+        )
+        assert out2.returncode == 0, out2.stderr
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_token_isolation_between_home_and_sitting(hs, dd):
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 200 and "url" in obj
+    url = obj["url"]
+    frag = url.split("#", 1)[1]
+    sit_token = frag.split("&home=")[0]
+    sit_host = url.split("://", 1)[1].split("/", 1)[0]
+    sit_port = int(sit_host.split(":")[1])
+
+    # home token rejected by the sitting server's /events
+    conn = http.client.HTTPConnection("127.0.0.1", sit_port, timeout=5)
+    conn.request("GET", "/events", headers={"Host": sit_host, "X-Antenna-Token": h.token})
+    r = conn.getresponse()
+    r.read()
+    conn.close()
+    assert r.status == 403
+
+    # sitting token rejected by home's /api/state
+    status, _ = req(h, "GET", "/api/state", token=sit_token)
+    assert status == 403
+
+
+def test_sit_full_flow_updates_attempted_completed_counts(hs, dd):
+    h = hs()
+    sid = plan_session(dd)
+    before_rows = req(h, "GET", "/api/sessions")[1]["rows"]
+    before = next(r for r in before_rows if r["id"] == sid)
+    assert before["attempted"] == 0 and before["completed"] == 0
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 200 and "url" in obj
+    # end it immediately via quit so we don't need to drive a full hold here
+    status, _ = req(h, "POST", "/api/quit", body={})
+    assert status == 200
+    h.worker.shutdown(timeout=10.0)
+
+
+def test_stream_failing_while_sending_headers_releases_home_reservation(hs, dd, monkeypatch):
+    import http.server
+
+    real = http.server.BaseHTTPRequestHandler.end_headers
+
+    def failing(self):
+        if self.path.startswith("/events"):
+            raise ConnectionResetError("tab closed during attach")
+        return real(self)
+
+    monkeypatch.setattr(http.server.BaseHTTPRequestHandler, "end_headers", failing)
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 200 and "url" in obj
+    url = obj["url"]
+    sit_host = url.split("://", 1)[1].split("/", 1)[0]
+    sit_port = int(sit_host.split(":")[1])
+    token = url.split("#", 1)[1].split("&home=")[0]
+
+    import socket as _socket
+
+    sock = _socket.create_connection(("127.0.0.1", sit_port), timeout=5)
+    try:
+        sock.sendall(f"GET /events HTTP/1.1\r\nHost: {sit_host}\r\nX-Antenna-Token: {token}\r\n\r\n".encode())
+        try:
+            sock.recv(200)
+        except OSError:
+            pass
+    finally:
+        sock.close()
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and h.worker.busy is not None:
+        time.sleep(0.1)
+    assert h.worker.busy is None

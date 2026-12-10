@@ -119,6 +119,8 @@ class HomeServer:
         if not elig["can_start"]:
             return "not_eligible", None
         code, payload = cli.session_preflight(self.dd, sid, self.clock, ui="web")
+        if code == "complete":
+            return "complete", None
         if code != "ok":
             return "not_eligible", None
         controller, _recovered = payload
@@ -137,6 +139,9 @@ class HomeServer:
         except RuntimeError:
             self.worker.release(reservation)
             return 409, {"code": "shutting_down", "text": CODE_TEXT.get("refused", "")}
+        except OSError:
+            self.worker.release(reservation)
+            return 500, {"code": "io_error"}
         if code == "complete":
             self.worker.release(reservation)
             return 200, {"ok": True, "code": "complete"}
@@ -150,6 +155,13 @@ class HomeServer:
         cancel = threading.Event()
         with self._sit_lock:
             self._active = (reservation, fe, runner, cancel)
+        if self.shutdown_requested.is_set():
+            runner.interrupted = True
+            fe.close()
+            with self._sit_lock:
+                self._active = None
+            self.worker.release(reservation)
+            return 409, {"code": "shutting_down", "text": CODE_TEXT.get("refused", "")}
         threading.Thread(target=self._supervise_sit, args=(reservation, fe, runner, cancel), daemon=True).start()
         url = f"{fe.origin}/#{fe.token}&home={self.port}"
         return 200, {"ok": True, "url": url}
@@ -163,6 +175,9 @@ class HomeServer:
                 break
             if cancel.is_set() or self.shutdown_requested.is_set():
                 break
+        if self.shutdown_requested.is_set():
+            runner.interrupted = True
+            attached = False
         if attached:
             try:
                 self.worker.run(reservation, runner.run)
@@ -184,6 +199,8 @@ class HomeServer:
         try:
             result = self.worker.run(reservation, fn, *args, **kwargs)
             return 200, result
+        except OSError:
+            return 500, {"code": "io_error"}
         finally:
             self.worker.release(reservation)
 

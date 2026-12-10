@@ -51,16 +51,20 @@
   const frag = location.hash.slice(1);
   const homeIdx = frag.indexOf("&home=");
   const token = homeIdx >= 0 ? frag.slice(0, homeIdx) : frag;
-  const homePort = homeIdx >= 0 ? frag.slice(homeIdx + 6) : sessionStorage.getItem("antenna-home-port");
+  const rawHomePort = homeIdx >= 0 ? frag.slice(homeIdx + 6) : sessionStorage.getItem("antenna-home-port");
+  const validPort = (p) => typeof p === "string" && /^[0-9]{1,5}$/.test(p) && Number(p) >= 1 && Number(p) <= 65535;
+  const homePort = validPort(rawHomePort) ? rawHomePort : null;
   if (homePort) sessionStorage.setItem("antenna-home-port", homePort);
   history.replaceState(null, "", location.pathname);   // keep the token out of the address bar
   const $ = (id) => document.getElementById(id);
   function homeLink() {
     if (!homePort) return "";
     const url = location.protocol + "//127.0.0.1:" + homePort + "/";
-    const span = document.createElement("span");
-    span.textContent = " " + url;
-    return span;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = " " + url;
+    btn.addEventListener("click", () => location.assign(url));
+    return btn;
   }
   let client = null, ended = false, lost = false;
   let rendered = 0;        // seq of the last view actually painted
