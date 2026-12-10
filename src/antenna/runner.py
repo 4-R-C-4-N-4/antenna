@@ -40,6 +40,15 @@ ABORT_TEXT = {
 
 HINT_BETWEEN = "enter  next      esc  stop"
 
+FAILURE_TEXT = "stopped: a write or entropy error occurred; run recovery"
+
+
+def _fail_text(exc: Exception) -> str:
+    # Never show raw exception text (which can include file paths, hash
+    # bytes or other internals) on the page; fixed text for every failure
+    # mode. The record left by the engine is still there for `recover`.
+    return FAILURE_TEXT
+
 EVENTS = ("press", "release", "focus_lost", "closed", "next", "stop", "alive")
 QUEUE_MAX = 256
 
@@ -113,7 +122,7 @@ class Runner:
         """Run one sitting. Returns 'complete', 'user_stop', 'window_closed' or 'failed'."""
         try:
             self.c.start_sitting()
-        except EngineError:
+        except (EngineError, OSError):
             self.end_reason = "failed"
             self._render(View("stopped", word="stopped", status="could not start the sitting", ended=True))
             return self.end_reason
@@ -134,7 +143,7 @@ class Runner:
                             continue
                         result = self.c.tick()
                     self._result(result)
-            except EngineError as exc:
+            except (EngineError, OSError) as exc:
                 self._fail(exc)
         return self.end_reason or "failed"
 
@@ -238,7 +247,7 @@ class Runner:
     def _fail(self, exc: Exception) -> None:
         self.done = True
         self.end_reason = "failed"
-        self._render(View("stopped", word="stopped", status=str(exc), ended=True), sync=True)
+        self._render(View("stopped", word="stopped", status=_fail_text(exc), ended=True), sync=True)
 
     def _render(self, view: View, sync: bool = False) -> bool:
         self._seq += 1

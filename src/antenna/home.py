@@ -32,6 +32,22 @@ MAX_BODY = 16 * 1024
 ATTACH_TIMEOUT_S = 60.0
 VERSION = "1"
 
+# Section 22.4: bad requests -> 400, ineligibility/checkpoint-damage blocks
+# -> 409, operation-wide I/O failures -> 500. Verification failures and
+# recovery refusals (ok: false with a code like refused/torn/failed/
+# chain_broken, coming from verify) are left at 200.
+_STATUS_FOR_CODE = {
+    "bad_request": 400,
+    "not_eligible": 409,
+    "checkpoints_damaged": 409,
+    "io_error": 500,
+}
+
+
+def _status_for(result) -> int:
+    code = result.get("code") if isinstance(result, dict) else None
+    return _STATUS_FOR_CODE.get(code, 200)
+
 
 def _home_page_bytes() -> bytes:
     return resources.files("antenna").joinpath("web/home.html").read_bytes()
@@ -108,6 +124,8 @@ class HomeServer:
         """Runs entirely on the worker thread."""
         from antenna import cli
 
+        if sid not in home_core._all_ids(self.dd):
+            return "missing", None
         status, chk = home_core._classify_safe(self.dd, sid)
         banner_active = bool(checkpoint_log_errors(self.dd))
         plan, settings = {}, {}
@@ -118,7 +136,7 @@ class HomeServer:
         elig = home_core._eligibility(status, plan, settings, banner_active)
         if not elig["can_start"]:
             return "not_eligible", None
-        code, payload = cli.session_preflight(self.dd, sid, self.clock, ui="web")
+        code, payload, _recovered_actions = cli.session_preflight(self.dd, sid, self.clock, ui="web")
         if code == "complete":
             return "complete", None
         if code != "ok":
@@ -142,6 +160,9 @@ class HomeServer:
         except OSError:
             self.worker.release(reservation)
             return 500, {"code": "io_error"}
+        if code == "missing":
+            self.worker.release(reservation)
+            return 404, None
         if code == "complete":
             self.worker.release(reservation)
             return 200, {"ok": True, "code": "complete"}
@@ -162,7 +183,21 @@ class HomeServer:
                 self._active = None
             self.worker.release(reservation)
             return 409, {"code": "shutting_down", "text": CODE_TEXT.get("refused", "")}
-        threading.Thread(target=self._supervise_sit, args=(reservation, fe, runner, cancel), daemon=True).start()
+        try:
+            threading.Thread(target=self._supervise_sit, args=(reservation, fe, runner, cancel), daemon=True).start()
+        except RuntimeError:
+            # The supervisor thread never started: clean up exactly as a
+            # late shutdown would (close the listener, drop the active
+            # marker, release the reservation) instead of stranding the
+            # reservation in "sitting" forever (section 22.2).
+            try:
+                fe.close()
+            except OSError:
+                pass
+            with self._sit_lock:
+                self._active = None
+            self.worker.release(reservation)
+            return 500, {"code": "io_error"}
         url = f"{fe.origin}/#{fe.token}&home={self.port}"
         return 200, {"ok": True, "url": url}
 
@@ -198,11 +233,40 @@ class HomeServer:
             return 409, {"code": code}
         try:
             result = self.worker.run(reservation, fn, *args, **kwargs)
-            return 200, result
+            return _status_for(result), result
         except OSError:
             return 500, {"code": "io_error"}
         finally:
             self.worker.release(reservation)
+
+    def _run_checked(self, kind: str, check_fn, action_fn):
+        """Reserve ``kind``; on the worker, run ``check_fn()`` first (e.g. to
+        resolve a session id against the real directory listing) and only
+        then ``action_fn()``. Nothing session-specific is read or checked on
+        the HTTP thread (section 22.2/22.4): a busy or malformed request
+        never touches the store. Returns (status, result); 404 when
+        ``check_fn()`` is falsy.
+        """
+        reservation = self.worker.reserve(kind)
+        if reservation is None:
+            busy = self.worker.busy
+            code = "shutting_down" if busy == "shutting_down" else "busy"
+            return 409, {"code": code}
+
+        def task():
+            if not check_fn():
+                return "missing", None
+            return "ok", action_fn()
+
+        try:
+            outcome, result = self.worker.run(reservation, task)
+        except OSError:
+            return 500, {"code": "io_error"}
+        finally:
+            self.worker.release(reservation)
+        if outcome == "missing":
+            return 404, None
+        return _status_for(result), result
 
     # -- HTTP handler ------------------------------------------------------
 
@@ -247,6 +311,9 @@ class HomeServer:
             def do_GET(self) -> None:
                 if not self._host_ok():
                     return self._send(403)
+                if self._has_body():
+                    self.close_connection = True
+                    return self._send(400)
                 path = urlsplit(self.path).path
                 if path == "/":
                     return self._send_page()
@@ -259,6 +326,17 @@ class HomeServer:
                 if path == "/api/sessions":
                     return self._dispatch(self._op_sessions)
                 return self._send(404)
+
+            def _has_body(self) -> bool:
+                if (self.headers.get("Transfer-Encoding") or "").strip():
+                    return True
+                lengths = self.headers.get_all("Content-Length") or []
+                if not lengths:
+                    return False
+                try:
+                    return any(int(v) > 0 for v in lengths)
+                except ValueError:
+                    return True
 
             def _send_page(self):
                 self.send_response(200)
@@ -288,30 +366,46 @@ class HomeServer:
                 if not self._origin_ok():
                     return self._send(403)
                 if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+                    self.close_connection = True
                     return self._send(415)
                 lengths = self.headers.get_all("Content-Length") or []
                 if len(lengths) != 1:
+                    self.close_connection = True
                     return self._send(400)
                 try:
                     length = int(lengths[0])
                 except ValueError:
+                    self.close_connection = True
                     return self._send(400)
-                if length < 0 or length > MAX_BODY:
+                if length <= 0:
+                    # No framing (or an explicitly empty) body is never
+                    # coerced to {}; every endpoint here requires a real
+                    # JSON object, even the ones whose schema is {}.
+                    self.close_connection = True
+                    return self._send(400)
+                if length > MAX_BODY:
+                    self.close_connection = True
                     return self._send(413)
                 raw = self.rfile.read(length)
+                if len(raw) < length:
+                    self.close_connection = True
+                    return self._send(400)
                 try:
-                    body = json.loads(raw or b"{}")
+                    body = json.loads(raw)
                 except ValueError:
                     return self._send(400)
                 if not isinstance(body, dict):
                     return self._send(400)
                 self._route_post(path, body)
 
-            def _sid_from(self, parts: list[str]) -> str | None:
+            def _sid_shape(self, parts: list[str]) -> str | None:
+                """Path-shape only (never touches the store): a session id
+                segment that could not possibly be a real id (contains '/'
+                or is '.'/'..') is rejected before any reservation. Real
+                existence is resolved on the worker, inside the reservation
+                (section 22.2/22.4)."""
                 sid = parts[3]
-                if "/" in sid or sid in ("..", "."):
-                    return None
-                if sid not in _all_ids(hs.dd):
+                if not sid or "/" in sid or sid in ("..", "."):
                     return None
                 return sid
 
@@ -337,7 +431,7 @@ class HomeServer:
                 if len(parts) == 5 and parts[1] == "api" and parts[2] == "sessions" and parts[4] in (
                     "sit", "report", "repair", "recover",
                 ):
-                    sid = self._sid_from(parts)
+                    sid = self._sid_shape(parts)
                     if sid is None:
                         return self._send(404)
                     action = parts[4]
@@ -350,17 +444,27 @@ class HomeServer:
                     if action == "repair":
                         if body:
                             return self._send(400)
-                        return self._dispatch(home_core.repair, hs.dd, sid, hs.clock)
+                        return self._dispatch_sid(sid, home_core.repair, hs.dd, sid, hs.clock)
                     if action == "recover":
                         if body:
                             return self._send(400)
-                        return self._dispatch(home_core.recover, hs.dd, sid, hs.clock)
+                        return self._dispatch_sid(sid, home_core.recover, hs.dd, sid, hs.clock)
                 return self._send(404)
 
-            # -- dispatch helper: reserve on this request, run on worker --
+            # -- dispatch helpers: reserve on this request, run on worker --
 
             def _dispatch(self, fn, *args, **kwargs):
                 status, result = hs._reserved(fn, *args, **kwargs)
+                self._send(status, result)
+
+            def _dispatch_sid(self, sid: str, fn, *args, **kwargs):
+                """Like _dispatch, but resolves ``sid`` against the real
+                session list on the worker thread, inside the reservation:
+                an unknown id never causes a store read on the HTTP thread
+                or on a busy/malformed request."""
+                status, result = hs._run_checked(
+                    "operation", lambda: sid in _all_ids(hs.dd), lambda: fn(*args, **kwargs)
+                )
                 self._send(status, result)
 
             def _op_sessions(self):
@@ -376,16 +480,18 @@ class HomeServer:
                 return self._dispatch(home_core.plan_new, hs.dd, hs.cfg, body, hs.clock)
 
             def _op_verify(self, body: dict) -> None:
-                if set(body) - {"sessions"}:
+                if "sessions" not in body or set(body) - {"sessions"}:
                     return self._send(400, {"code": "bad_request"})
-                ids = body.get("sessions", [])
+                ids = body.get("sessions")
                 if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
                     return self._send(400, {"code": "bad_request"})
-                all_ids = set(_all_ids(hs.dd))
-                for i in ids:
-                    if i not in all_ids:
-                        return self._send(404)
-                return self._dispatch(home_core.verify, hs.dd, ids)
+
+                def check():
+                    all_ids = set(_all_ids(hs.dd))
+                    return all(i in all_ids for i in ids)
+
+                status, result = hs._run_checked("operation", check, lambda: home_core.verify(hs.dd, ids))
+                self._send(status, result)
 
             def _op_report_one(self, sid: str, body: dict) -> None:
                 if set(body) - {"peek", "confirm"}:
@@ -393,8 +499,16 @@ class HomeServer:
                 if "peek" not in body:
                     return self._send(400, {"code": "bad_request"})
                 peek = body.get("peek")
+                if not isinstance(peek, bool):
+                    return self._send(400, {"code": "bad_request"})
+                if peek:
+                    if "confirm" not in body or not isinstance(body["confirm"], str):
+                        return self._send(400, {"code": "bad_request"})
+                else:
+                    if "confirm" in body:
+                        return self._send(400, {"code": "bad_request"})
                 confirm = body.get("confirm")
-                return self._dispatch(home_core.report_one, hs.dd, sid, peek, confirm, hs.clock)
+                return self._dispatch_sid(sid, home_core.report_one, hs.dd, sid, peek, confirm, hs.clock)
 
             def _op_sit(self, sid: str) -> None:
                 reservation = hs.worker.reserve("sitting")

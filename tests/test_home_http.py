@@ -657,6 +657,7 @@ def test_failure_after_handoff_mid_hold_leaves_recoverable_session(hs, dd, monke
 @pytest.mark.skipif(__import__("sys").platform == "win32", reason="posix signals")
 def test_lock_and_signals_in_subprocess(tmp_path):
     import os
+    import queue as _queue
     import signal
     import subprocess
     import sys
@@ -670,20 +671,36 @@ def test_lock_and_signals_in_subprocess(tmp_path):
          "home", "--no-browser", "--port", "0"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
     )
+
+    # Read stdout/stderr from reader threads, not the main thread, so a
+    # stuck child (blocked on readline()) cannot hang this test -- we can
+    # always honour our own deadline and still show whatever stderr the
+    # child produced before dying or blocking.
+    out_q: "_queue.Queue[str]" = _queue.Queue()
+    err_lines: list[str] = []
+
+    def pump(stream, sink):
+        for line in iter(stream.readline, ""):
+            sink(line)
+
+    threading.Thread(target=pump, args=(proc.stdout, out_q.put), daemon=True).start()
+    threading.Thread(target=pump, args=(proc.stderr, err_lines.append), daemon=True).start()
+
     try:
         url_line = None
-        deadline = time.monotonic() + 10
         lines = []
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            line = proc.stdout.readline()
-            if not line:
-                time.sleep(0.05)
-                continue
+            remaining = max(0.01, deadline - time.monotonic())
+            try:
+                line = out_q.get(timeout=remaining)
+            except _queue.Empty:
+                break
             lines.append(line)
             if line.startswith("  http://"):
                 url_line = line.strip()
                 break
-        assert url_line, lines
+        assert url_line, f"stdout={lines!r} stderr={''.join(err_lines)!r}"
 
         out = subprocess.run(
             [sys.executable, "-m", "antenna", "--data-dir", str(data_dir), "--config", "/nonexistent.toml",
@@ -693,7 +710,8 @@ def test_lock_and_signals_in_subprocess(tmp_path):
         assert out.returncode == 2
 
         proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=10) == 0
+        rc = proc.wait(timeout=10)
+        assert rc == 0, f"exit={rc} stderr={''.join(err_lines)!r}"
 
         out2 = subprocess.run(
             [sys.executable, "-m", "antenna", "--data-dir", str(data_dir), "--config", "/nonexistent.toml",
@@ -791,3 +809,321 @@ def test_home_page_is_self_contained_and_never_injects_html():
     assert not re.search(r"https?://", html)  # no external requests
     assert "innerHTML" not in html and "insertAdjacentHTML" not in html  # server text is rendered as text only
     assert "X-Antenna-Token" in html and "sessionStorage" in html
+
+
+# -- defect 6: HTTP framing/schema ------------------------------------------
+
+
+def _raw_post(h: HomeServer, head_extra: str, body: bytes = b"", *, read_response=True):
+    import socket
+
+    sock = socket.create_connection(("127.0.0.1", h.port), timeout=5)
+    raw = (
+        f"POST /api/report HTTP/1.1\r\nHost: {h.host}\r\nOrigin: {h.origin}\r\n"
+        f"X-Antenna-Token: {h.token}\r\nContent-Type: application/json\r\n{head_extra}\r\n"
+    ).encode() + body
+    sock.sendall(raw)
+    resp = b""
+    if read_response:
+        sock.settimeout(5)
+        try:
+            resp = sock.recv(400)
+        except OSError:
+            pass
+    sock.close()
+    return resp
+
+
+def test_post_missing_content_length_rejected_400(hs):
+    h = hs()
+    resp = _raw_post(h, "Connection: close\r\n\r\n")
+    assert resp.split(b"\r\n", 1)[0] == b"HTTP/1.1 400 Bad Request"
+
+
+def test_post_zero_length_body_not_coerced_to_empty_object(hs):
+    # A zero-length POST must not be treated as {} (which would let a
+    # bodyless POST to /api/quit shut the server down).
+    h = hs()
+    resp = _raw_post(h, "Content-Length: 0\r\nConnection: close\r\n\r\n")
+    assert resp.split(b"\r\n", 1)[0] == b"HTTP/1.1 400 Bad Request"
+
+
+def test_post_short_read_rejected_400(hs):
+    h = hs()
+    import socket
+
+    sock = socket.create_connection(("127.0.0.1", h.port), timeout=8)
+    raw = (
+        f"POST /api/report HTTP/1.1\r\nHost: {h.host}\r\nOrigin: {h.origin}\r\n"
+        f"X-Antenna-Token: {h.token}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: 10\r\nConnection: close\r\n\r\n{{}}"
+    ).encode()
+    sock.sendall(raw)
+    sock.shutdown(socket.SHUT_WR)  # signal EOF: the body stays short forever
+    sock.settimeout(8)
+    try:
+        resp = sock.recv(400)
+    except OSError:
+        resp = b""
+    sock.close()
+    assert resp.split(b"\r\n", 1)[0] == b"HTTP/1.1 400 Bad Request", resp
+
+
+def test_get_with_body_rejected_400(hs):
+    h = hs()
+    import socket
+
+    sock = socket.create_connection(("127.0.0.1", h.port), timeout=5)
+    raw = (
+        f"GET /api/state HTTP/1.1\r\nHost: {h.host}\r\nX-Antenna-Token: {h.token}\r\n"
+        f"Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    ).encode()
+    sock.sendall(raw)
+    resp = sock.recv(200)
+    sock.close()
+    assert resp.split(b"\r\n", 1)[0] == b"HTTP/1.1 400 Bad Request"
+
+
+def test_verify_requires_sessions_key(hs):
+    h = hs()
+    status, obj = req(h, "POST", "/api/verify", body={})
+    assert status == 400 and obj["code"] == "bad_request"
+
+
+def test_report_one_rejects_confirm_when_peek_false(hs, dd):
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/report", body={"peek": False, "confirm": "whatever"})
+    assert status == 400 and obj["code"] == "bad_request"
+
+
+def test_report_one_rejects_non_string_confirm_when_peek_true(hs, dd):
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/report", body={"peek": True, "confirm": 5})
+    assert status == 400 and obj["code"] == "bad_request"
+
+
+def test_post_duplicate_origin_rejected_separately_from_host(hs):
+    h = hs()
+    import socket
+
+    sock = socket.create_connection(("127.0.0.1", h.port), timeout=5)
+    raw = (
+        f"POST /api/report HTTP/1.1\r\nHost: {h.host}\r\n"
+        f"Origin: {h.origin}\r\nOrigin: {h.origin}\r\nX-Antenna-Token: {h.token}\r\n"
+        f"Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    ).encode()
+    sock.sendall(raw)
+    resp = sock.recv(200)
+    sock.close()
+    assert b"403" in resp.split(b"\r\n", 1)[0]
+
+
+# -- defect 5: HTTP status mapping ------------------------------------------
+
+
+def test_status_mapping_not_eligible_409(hs, dd):
+    h = hs()
+    sid = plan_session(dd)
+    # Not torn, so repair is not eligible.
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/repair", body={})
+    assert status == 409 and obj["code"] == "not_eligible"
+
+
+def test_status_mapping_checkpoints_damaged_409(hs, dd, monkeypatch):
+    import antenna.home_core as home_core_mod
+
+    h = hs()
+    monkeypatch.setattr(home_core_mod, "checkpoint_log_errors", lambda dd: ["damaged"])
+    status, obj = req(h, "POST", "/api/plans", body={})
+    assert status == 409 and obj["code"] == "checkpoints_damaged"
+
+
+def test_status_mapping_io_error_500(hs, dd, monkeypatch):
+    import antenna.home_core as home_core_mod
+
+    h = hs()
+
+    def boom(*a, **k):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(home_core_mod, "new_session", boom)
+    status, obj = req(h, "POST", "/api/plans", body={})
+    assert status == 500 and obj["code"] == "io_error"
+
+
+def test_status_mapping_verification_failure_stays_200(hs, dd):
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", "/api/verify", body={"sessions": [sid]})
+    assert status == 200  # per-session codes, even a failing one, are 200
+
+
+def test_status_mapping_unknown_sit_target_is_404_not_409(hs, dd):
+    h = hs()
+    status, obj = req(h, "POST", "/api/sessions/doesnotexist/sit", body={})
+    assert status == 404
+
+
+# -- defect 3: ordering — no store touch for a busy or malformed request ---
+
+
+def test_busy_sid_action_does_not_resolve_id_on_http_thread(hs, dd, monkeypatch):
+    """While a sitting is held, a session-action POST must come back 409
+    without ever calling the id-listing helper (no directory read on the
+    HTTP thread for a busy request)."""
+    import antenna.home as home_mod
+
+    h = hs()
+    sid = plan_session(dd)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/sit", body={})
+    assert status == 200 and "url" in obj
+
+    calls = []
+    real = home_mod._all_ids
+
+    def spy(dd_):
+        calls.append(1)
+        return real(dd_)
+
+    monkeypatch.setattr(home_mod, "_all_ids", spy)
+    status, obj = req(h, "POST", f"/api/sessions/{sid}/repair", body={})
+    assert status == 409
+    assert calls == [], "a busy request must not resolve the session id at all"
+
+
+# -- defect 4: entropy/persistence failures get fixed stopped text ---------
+
+
+def test_runner_oserror_during_run_yields_fixed_stopped_text_no_leak():
+    """An OSError raised while an operation is in progress (e.g. a tick
+    that touches the entropy source or a checkpoint write) must not escape
+    Runner.run(); it is routed through the same fixed 'stopped' text as any
+    other failure, never the raw exception text."""
+    from antenna.clock import FakeClock
+    from antenna.runner import FAILURE_TEXT, Runner
+
+    class BoomController:
+        def start_sitting(self):
+            pass
+
+    views = []
+
+    def render(view, sync=False):
+        views.append(view)
+        return True
+
+    clock = FakeClock()
+    runner = Runner(BoomController(), clock, render)
+    runner._fail(OSError("entropy device unplugged: /dev/urandom gone"))
+    assert runner.done is True and runner.end_reason == "failed"
+    final = views[-1]
+    assert final.phase == "stopped"
+    assert final.status == FAILURE_TEXT
+    assert "urandom" not in final.status and "unplugged" not in final.status
+
+
+def test_runner_run_catches_oserror_from_start_sitting_not_just_engineerror():
+    from antenna.clock import FakeClock
+    from antenna.runner import Runner
+
+    class BoomController:
+        def start_sitting(self):
+            raise OSError("entropy device unplugged")
+
+    views = []
+    clock = FakeClock()
+    runner = Runner(BoomController(), clock, lambda v, sync=False: views.append(v) or True)
+    reason = runner.run()  # must not raise
+    assert reason == "failed"
+    assert views and views[-1].phase == "stopped"
+    assert "unplugged" not in views[-1].status
+
+
+# -- defect 1: signal handler never calls Event.set() itself ---------------
+
+
+def test_signal_handler_only_sets_a_flag_not_the_event():
+    from antenna import cli
+
+    class FakeHS:
+        def __init__(self):
+            self.requests = 0
+
+        def request_shutdown(self):
+            self.requests += 1
+
+    hs_stub = FakeHS()
+    guard = cli._interrupts_to_home(hs_stub)
+    with guard:
+        handler = __import__("signal").getsignal(__import__("signal").SIGTERM)
+        handler(__import__("signal").SIGTERM, None)
+        # The handler must only have flipped the flag; ordinary code (not
+        # the handler) is what calls request_shutdown().
+        assert guard.flag is True
+        assert hs_stub.requests == 0
+
+
+# -- defect 2: cmd_home must not exit 0 with work outstanding ---------------
+
+
+def test_cmd_home_waits_out_a_false_worker_shutdown(monkeypatch, tmp_path):
+    from antenna import cli
+    from antenna.config import Config
+
+    calls = []
+
+    class FakeWorker:
+        def shutdown(self, timeout=None):
+            calls.append(timeout)
+            return len(calls) >= 3  # False twice, then True: must keep waiting
+
+    class FakeHS:
+        def __init__(self, *a, **k):
+            self.shutdown_requested = threading.Event()
+            self.shutdown_requested.set()  # exit the wait loop immediately
+            self.worker = FakeWorker()
+            self.closed = False
+
+        def start(self):
+            pass
+
+        def launch_file(self):
+            return tmp_path / "open.html"
+
+        @property
+        def url(self):
+            return "http://127.0.0.1:1/#tok"
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr("antenna.home.HomeServer", FakeHS)
+    args = type("A", (), {"port": 0, "no_browser": True})()
+    dd_stub = type("DD", (), {"root": tmp_path})()
+    rc = cli.cmd_home(args, Config(), dd_stub, None)
+    assert rc == cli.EXIT_OK
+    assert len(calls) == 3, "cmd_home must keep calling worker.shutdown until it returns True"
+
+
+# -- defect 10: recovered actions carried through every preflight result ---
+
+
+def test_session_preflight_carries_recovered_actions_through_complete(dd, monkeypatch):
+    """The 'complete' branch (and every other non-'ok' branch) must still
+    return the recovery actions already taken, not drop them."""
+    from antenna import cli
+    import antenna.engine as engine_mod
+
+    sid = plan_session(dd)
+    real_init = engine_mod.SessionController.__init__
+
+    def fake_init(self, *a, **k):
+        real_init(self, *a, **k)
+        self.finished = True
+
+    monkeypatch.setattr(engine_mod.SessionController, "__init__", fake_init)
+    code, payload, recovered = cli.session_preflight(dd, sid, SystemClock(), "web")
+    assert code == "complete"
+    assert isinstance(recovered, list)

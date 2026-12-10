@@ -216,15 +216,17 @@ def _checkpoints_damaged(dd: DataDir) -> bool:
 def session_preflight(dd: DataDir, sid: str, clock, ui: str):
     """Checks + additive recovery of `session run` (spec 22.6 reuses this).
 
-    Returns (code, payload):
-      'checkpoints_damaged', None
-      'verify_errors', chk (SessionCheck, chk.errors non-empty)
-      'refused', exc (RecoveryRefused)
-      'controller_error', exc (EngineError|StoreError)
-      'complete', controller
-      'tk1', controller
-      'unsupported_input', controller
-      'ok', (controller, recovered_actions)
+    Returns (code, payload, recovered_actions). recovered_actions carries
+    whatever additive recovery already did, for every code (including
+    'complete' and later failures), so callers can report it:
+      'checkpoints_damaged', None, []
+      'verify_errors', chk (SessionCheck, chk.errors non-empty), []
+      'refused', exc (RecoveryRefused), []
+      'controller_error', exc (EngineError|StoreError), recovered_actions
+      'complete', controller, recovered_actions
+      'tk1', controller, recovered_actions
+      'unsupported_input', controller, recovered_actions
+      'ok', (controller, recovered_actions), recovered_actions
     """
     from antenna.engine import EngineError, SessionController
     from antenna.recovery import RecoveryRefused, additive_recover
@@ -232,29 +234,29 @@ def session_preflight(dd: DataDir, sid: str, clock, ui: str):
     from antenna.verify import verify_session
 
     if _checkpoints_damaged(dd):
-        return "checkpoints_damaged", None
+        return "checkpoints_damaged", None, []
     chk = verify_session(dd, sid)
     if chk.errors:
-        return "verify_errors", chk
+        return "verify_errors", chk, []
     recovered_actions: list[str] = []
     if chk.needs:
         try:
             rep = additive_recover(dd, sid, clock)
             recovered_actions = rep.actions
         except RecoveryRefused as exc:
-            return "refused", exc
+            return "refused", exc, []
     try:
         controller = SessionController(dd, sid, OsEntropySource(), clock, ui=ui)
     except (EngineError, StoreError) as exc:
-        return "controller_error", exc
+        return "controller_error", exc, recovered_actions
     if controller.finished:
-        return "complete", controller
+        return "complete", controller, recovered_actions
     if controller.plan["v"] == 1:
-        return "tk1", controller
+        return "tk1", controller, recovered_actions
     supported = {"web": {"key", "pointer"}, "term": {"key"}}[ui]
     if not supported & set(controller.settings["input_modes"]):
-        return "unsupported_input", controller
-    return "ok", (controller, recovered_actions)
+        return "unsupported_input", controller, recovered_actions
+    return "ok", (controller, recovered_actions), recovered_actions
 
 
 def cmd_session_run(args, dd: DataDir, clock) -> int:
@@ -262,7 +264,9 @@ def cmd_session_run(args, dd: DataDir, clock) -> int:
     if not dd.public_path(sid).exists():
         ui_term.err(f"no such session: {sid}")
         return EXIT_USAGE
-    code, payload = session_preflight(dd, sid, clock, args.ui)
+    code, payload, recovered_actions = session_preflight(dd, sid, clock, args.ui)
+    for a in recovered_actions:
+        ui_term.info(f"recovered: {a}")
     if code == "checkpoints_damaged":
         return EXIT_VERIFY
     if code == "verify_errors":
@@ -288,9 +292,7 @@ def cmd_session_run(args, dd: DataDir, clock) -> int:
         controller = payload
         ui_term.err(f"this plan's inputs {controller.settings['input_modes']} cannot be used with --ui {args.ui}")
         return EXIT_USAGE
-    controller, recovered_actions = payload
-    for a in recovered_actions:
-        ui_term.info(f"recovered: {a}")
+    controller, _recovered_actions = payload
     reason = _run_web(args, controller, clock) if args.ui == "web" else _run_term(controller, clock)
     if reason is None:
         return EXIT_USAGE
@@ -508,31 +510,49 @@ def cmd_home(args, cfg: Config, dd: DataDir, clock) -> int:
     except OSError as exc:
         ui_term.err(f"cannot listen on 127.0.0.1:{args.port}: {exc.strerror or exc}")
         return EXIT_USAGE
-    hs.start()
-    ui_term.info(f"antenna home: {dd.root.resolve()}")
-    ui_term.info(f"open this in a browser on this machine:\n  {hs.url}")
-    if not args.no_browser:
-        launch = hs.launch_file()
-        webbrowser.open(launch.as_uri())
-    with _interrupts_to_home(hs):
-        hs.shutdown_requested.wait()
-    hs.worker.shutdown(timeout=65.0)
-    hs.close()
+    # Handlers are installed before start()/browser launch and stay in place
+    # through every bit of cleanup; they are only restored (by __exit__)
+    # after the worker and server have actually stopped (section 22.1/22.2).
+    with _interrupts_to_home(hs) as sig:
+        hs.start()
+        ui_term.info(f"antenna home: {dd.root.resolve()}")
+        ui_term.info(f"open this in a browser on this machine:\n  {hs.url}")
+        if not args.no_browser:
+            launch = hs.launch_file()
+            webbrowser.open(launch.as_uri())
+        while not hs.shutdown_requested.is_set():
+            if sig.flag:
+                hs.request_shutdown()
+                break
+            hs.shutdown_requested.wait(0.2)
+        # Keep waiting (never exit with work outstanding) until the admitted
+        # operation and the worker thread have actually stopped.
+        while not hs.worker.shutdown(timeout=65.0):
+            pass
+        hs.close()
     return EXIT_OK
 
 
 class _interrupts_to_home:
-    """SIGINT, SIGTERM and SIGHUP are shutdown requests (section 22.1/22.2)."""
+    """SIGINT, SIGTERM and SIGHUP are shutdown requests (section 22.1/22.2).
+
+    The handler runs on the main thread (as all Python signal handlers do)
+    but must never acquire a lock or call Event.set() itself -- it only
+    flips a plain attribute. Ordinary code (the wait loop in cmd_home)
+    polls that flag with a short-timeout Event.wait() and converts it to
+    hs.request_shutdown() outside of signal-handler context.
+    """
 
     def __init__(self, hs):
         self.hs = hs
+        self.flag = False
         self.old: dict = {}
 
     def __enter__(self):
         import signal
 
         def handler(signum, frame):
-            self.hs.request_shutdown()
+            self.flag = True
 
         for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)):
             if sig is not None:
