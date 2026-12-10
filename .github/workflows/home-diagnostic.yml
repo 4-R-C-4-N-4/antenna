@@ -1,0 +1,38 @@
+name: Home startup diagnostic
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[dev]'
+      - name: Trace startup
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import faulthandler, tempfile, threading
+          faulthandler.dump_traceback_later(8, repeat=True)
+          from antenna.home import HomeServer
+          from antenna.store import DataDir
+          from antenna.config import Config
+          from antenna.clock import SystemClock
+          print('imports done', flush=True)
+          dd = DataDir(tempfile.mkdtemp())
+          dd.ensure()
+          print('data ready', flush=True)
+          hs = HomeServer(dd, Config(), SystemClock())
+          print('server constructed', flush=True)
+          hs.start()
+          print(hs.origin, flush=True)
+          hs.request_shutdown()
+          hs.worker.shutdown()
+          hs.close()
+          print('closed', flush=True)
+          faulthandler.cancel_dump_traceback_later()
+          PY
