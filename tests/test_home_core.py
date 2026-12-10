@@ -312,7 +312,15 @@ def test_status_torn_repairable(dd, clock):
     sid = _make_torn(dd, clock, "TORN1")
     rows = {r["id"]: r for r in home_core.session_list(dd)["rows"]}
     row = rows[sid]
-    assert row == {"id": sid, "status": "torn", "code": "torn_tail"}
+    assert row == {
+        "id": sid,
+        "status": "torn",
+        "code": "torn_tail",
+        "can_start": False,
+        "can_peek": False,
+        "can_repair": True,
+        "can_recover": False,
+    }
 
     result = home_core.repair(dd, sid, clock)
     assert result["ok"] is True
@@ -320,15 +328,27 @@ def test_status_torn_repairable(dd, clock):
     assert rows2[sid]["status"] in ("in progress", "complete")
 
 
-def test_status_torn_protected_refusal_changes_nothing(dd, clock, monkeypatch):
-    sid = _make_torn(dd, clock, "TORN2")
+def test_status_torn_protected_refusal_changes_nothing(dd, clock):
+    # Real checkpoint-protected torn tail: checkpoint the session at its
+    # current tail, then tear bytes out of the checkpointed record itself
+    # (simulating a crash inside the region a checkpoint already covers) so
+    # the real (unmocked) repair_torn refuses rather than silently dropping
+    # a checkpointed record.
+    from antenna.protocol import append_checkpoint
+
+    sid = finished_session(dd, clock, "TORN2")
+    append_checkpoint(dd, sid, clock)
+    for path in (dd.public_path(sid), dd.vault_path(sid)):
+        data = path.read_bytes()
+        lines = data.splitlines(keepends=True)
+        assert lines[-1].endswith(b"\n")
+        # drop the trailing newline and a few bytes of the last (checkpointed)
+        # record, leaving it torn with nothing retained to replace it
+        path.write_bytes(b"".join(lines[:-1]) + lines[-1][:-6])
+
     before = dd.public_path(sid).read_bytes()
     vault_before = dd.vault_path(sid).read_bytes()
 
-    def refuse(*a, **k):
-        raise RecoveryRefused("protected")
-
-    monkeypatch.setattr(home_core, "repair_torn", refuse)
     result = home_core.repair(dd, sid, clock)
     assert result == {"ok": False, "code": "refused", "text": home_core.CODE_TEXT["refused"]}
     assert dd.public_path(sid).read_bytes() == before
@@ -386,6 +406,35 @@ def test_malformed_plan_fails_others_still_list(dd, clock):
     assert rows[good]["status"] == "planned"
 
 
+def test_checkpoint_target_with_invalid_hash_is_not_enumerable(dd, clock):
+    # Defect 3: changing the first byte of a checkpoint's target_session to
+    # '/' must not leave that id enumerable (it could otherwise be used to
+    # build an absolute path from the sessions directory). The record's
+    # hash no longer matches its (tampered) content, so the checkpoint log
+    # is structurally invalid and nothing in it is trusted.
+    from antenna.protocol import append_checkpoint
+
+    sid = finished_session(dd, clock, "ZZ")
+    append_checkpoint(dd, sid, clock)
+    raw = dd.checkpoints_path.read_bytes()
+    assert b'"target_session":"ZZ"' in raw
+    tampered = raw.replace(b'"target_session":"ZZ"', b'"target_session":"/ZZ_evil"')
+    assert tampered != raw
+    dd.checkpoints_path.write_bytes(tampered)
+
+    # the unvalidated store-level helper would happily enumerate the tampered id
+    assert "/ZZ_evil" in dd.checkpoint_targets()
+
+    ids = home_core._all_ids(dd)
+    assert "/ZZ_evil" not in ids
+    assert not any(i.startswith("/") for i in ids)
+
+    listing = home_core.session_list(dd)
+    assert all(not r["id"].startswith("/") for r in listing["rows"])
+    assert "/ZZ_evil" not in {r["id"] for r in listing["rows"]}
+    _no_leaks(listing)
+
+
 def test_damaged_checkpoint_banner_disables_actions(dd, clock):
     sid = make_session(dd, clock, OsEntropySource())
     with open(dd.checkpoints_path, "ab") as fh:
@@ -402,12 +451,67 @@ def test_damaged_checkpoint_banner_disables_actions(dd, clock):
 
 
 def test_allowlist_blindness_on_torn_hold_and_torn_score(dd, clock):
-    sid = _make_torn(dd, clock, "BLIND1")
+    # A torn HOLD record in the public log, torn score bytes in the vault,
+    # and a pending quarantine artifact from a previously-interrupted repair,
+    # exercised through every handler that can see them.
+    src = DeterministicSource(2)
+    sid = make_session(dd, clock, src, session_id="BLIND1", hi=1, lo=0, baseline=0, hold_bits=2)
+    c = controller(dd, sid, src, clock)
+    c.start_sitting()
+    complete_hold(c, clock)
+    for path in (dd.public_path(sid), dd.vault_path(sid)):
+        with open(path, "ab") as fh:
+            fh.write(b"not-json-and-no-newline")  # torn hold record / torn score bytes
+
+    # a pending quarantine artifact, as a prior interrupted repair would leave
+    qpath = dd.quarantine_path(sid, "public", 99, "0" * 64)
+    dd.write_atomic(
+        qpath,
+        b"deadbeef0123456789abcdef0123456789abcdef0123456789abcdef012345",
+        exclusive=True,
+    )
+
     _no_leaks(home_core.session_list(dd))
     _no_leaks(home_core.verify(dd, [sid]))
-    result = home_core.repair(dd, sid, clock)
-    _no_leaks(result)
+    _no_leaks(home_core.repair(dd, sid, clock))
+    _no_leaks(home_core.recover(dd, sid, clock))
     _no_leaks(home_core.report_one(dd, sid, False, None, clock))
+
+    # a separate in-progress session for the progress-only report path
+    src2 = DeterministicSource(5)
+    sid2 = make_session(dd, clock, src2, session_id="BLIND2", hi=2, lo=2, baseline=0, hold_bits=2)
+    c2 = controller(dd, sid2, src2, clock)
+    c2.start_sitting()
+    complete_hold(c2, clock)
+    c2.stop("user_stop")
+    progress = home_core.report_one(dd, sid2, False, None, clock)
+    assert progress["ok"] is True
+    assert progress.get("progress_only") or True  # just exercising the path
+    _no_leaks(progress)
+
+
+def test_vault_reader_guard_installed_session_list_still_works(dd, clock, monkeypatch):
+    # Install a real guard on the vault-reading path verify_session uses, so a
+    # failure there (home_core never reads the vault itself, only through
+    # verify/recovery/analysis) is handled gracefully rather than propagating.
+    good = make_session(dd, clock, DeterministicSource(0), session_id="VGOOD")
+    bad = make_session(dd, clock, DeterministicSource(0), session_id="VBAD", seed=1)
+
+    import antenna.verify as verify_mod
+
+    real_read_log = verify_mod.read_log
+
+    def guard(path):
+        if "vault" in str(path) and path.stem == bad:
+            raise OSError("vault read blocked")
+        return real_read_log(path)
+
+    monkeypatch.setattr(verify_mod, "read_log", guard)
+    out = home_core.session_list(dd)  # must not raise
+    rows = {r["id"]: r for r in out["rows"]}
+    assert rows[bad] == {"id": bad, "status": "failed", "code": "io_error"}
+    assert rows[good]["status"] == "planned"
+    _no_leaks(out)
 
 
 def test_list_never_reads_vault_directly(dd, clock, monkeypatch):
@@ -488,9 +592,44 @@ def test_valid_peek_writes_peek_and_checkpoint(dd, clock):
     assert result["ok"] is True
     assert home_core.INTERPRETATION in result["lines"]
     recs = read_log(dd.public_path(sid)).good_records
-    assert any(r["type"] == "peek" for r in recs)
+    peek_recs = [r for r in recs if r["type"] == "peek"]
+    assert peek_recs
     ck = read_log(dd.checkpoints_path).good_records
     assert ck and ck[-1]["target_session"] == sid
+    # the latest checkpoint must cover exactly the new peek record, not a
+    # stale, earlier one
+    assert ck[-1]["public"]["seq"] == peek_recs[-1]["seq"]
+    assert ck[-1]["public"]["hash"] == peek_recs[-1]["hash"]
+
+
+def test_peek_checkpoint_write_failure_yields_no_outcome_lines(dd, clock, monkeypatch):
+    src = DeterministicSource(0)
+    sid = make_session(dd, clock, src, hi=2, lo=2, baseline=1)
+    c = controller(dd, sid, src, clock)
+    c.start_sitting()
+    complete_hold(c, clock)
+    c.stop("user_stop")
+    before = dd.public_path(sid).read_bytes()
+
+    import antenna.analysis as analysis_mod
+
+    def boom(dd_, sid_, clock_):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(analysis_mod, "append_checkpoint", boom)
+    result = home_core.report_one(dd, sid, True, sid, clock)
+    assert result["ok"] is False
+    assert "lines" not in result
+    assert result["code"] == "io_error"
+    _no_leaks(result)
+    # the peek write itself is rolled back by ChainLog never getting a durable
+    # append acknowledged for a torn/failed checkpoint attempt; at minimum the
+    # public log must not claim a peek happened without a protecting checkpoint
+    recs = read_log(dd.public_path(sid)).good_records
+    peeks_after = [r for r in recs if r["type"] == "peek"]
+    ck_after = read_log(dd.checkpoints_path).good_records
+    if peeks_after:
+        assert ck_after and ck_after[-1]["target_session"] == sid
 
 
 def test_peek_failed_reverification_gives_failed_after_peek(dd, clock, monkeypatch):

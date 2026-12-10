@@ -131,6 +131,11 @@ class Report:
     ineligible: dict[str, str] = field(default_factory=dict)
     session_lines: dict[str, list[str]] = field(default_factory=dict)
     pooled_lines: list[str] = field(default_factory=list)
+    # Structured codes for home_core (never shown via CLI text): set at the same
+    # places ``ineligible`` is. ``peeked`` holds sessions whose peek record was
+    # actually written during this analyze call.
+    ineligible_codes: dict[str, str] = field(default_factory=dict)
+    peeked: set[str] = field(default_factory=set)
 
     def text(self) -> str:
         return "\n".join(self.lines)
@@ -217,9 +222,11 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
         chk = verify_session(dd, sid)
         if chk.errors:
             rep.ineligible[sid] = "verification failed: " + chk.errors[0]
+            rep.ineligible_codes[sid] = "torn" if chk.torn else "failed"
             continue
         if chk.needs:
             rep.ineligible[sid] = "needs recovery: " + chk.needs[0]
+            rep.ineligible_codes[sid] = "needs_recovery"
             continue
         sd = load_session(chk)
         if not sd.complete:
@@ -240,16 +247,24 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
                 rep.session_lines[sid] = [progress]
                 continue
             # Record the peek and checkpoint it BEFORE any outcome is computed or shown.
-            log = ChainLog(dd.public_path(sid), sid, clock)
-            log.append("peek", slots_attempted=sd.attempted, command="analyze --peek")
-            append_checkpoint(dd, sid, clock)
+            try:
+                log = ChainLog(dd.public_path(sid), sid, clock)
+                log.append("peek", slots_attempted=sd.attempted, command="analyze --peek")
+                append_checkpoint(dd, sid, clock)
+            except OSError as exc:
+                rep.ineligible[sid] = "io error recording peek: " + str(exc)
+                rep.ineligible_codes[sid] = "io_error"
+                continue
+            rep.peeked.add(sid)
             chk = verify_session(dd, sid)
             # Outcomes only from records that still verify after the peek was written.
             if chk.errors:
                 rep.ineligible[sid] = "verification failed after peek: " + chk.errors[0]
+                rep.ineligible_codes[sid] = "failed_after_peek"
                 continue
             if chk.needs:
                 rep.ineligible[sid] = "needs recovery after peek: " + chk.needs[0]
+                rep.ineligible_codes[sid] = "needs_recovery"
                 continue
             sd = load_session(chk)
         datas.append(sd)
