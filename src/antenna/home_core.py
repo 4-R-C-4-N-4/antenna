@@ -60,7 +60,8 @@ STATUS_PRIORITY = ("missing", "torn", "failed", "needs recovery", "complete", "i
 
 
 class Reservation:
-    """A held slot on the single operation reservation. Opaque to callers."""
+    """A held slot on the single operation reservation. Opaque to callers;
+    only the object ``reserve`` returned (by identity) can run or release."""
 
     __slots__ = ("kind",)
 
@@ -75,8 +76,7 @@ class OpWorker:
         self._lock = threading.Lock()
         self._released = threading.Condition(self._lock)
         self._stopped = False
-        self._held = False
-        self._kind: str | None = None
+        self._held: Reservation | None = None
         self._shutting_down = False
         self._queue: "queue.SimpleQueue[Any]" = queue.SimpleQueue()
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -87,16 +87,19 @@ class OpWorker:
     def reserve(self, kind: str) -> Reservation | None:
         """Non-blocking atomic acquire of the single operation reservation."""
         with self._lock:
-            if self._shutting_down or self._held:
+            if self._shutting_down or self._held is not None:
                 return None
-            self._held = True
-            self._kind = kind
-            return Reservation(kind)
+            self._held = Reservation(kind)
+            return self._held
+
+    def _check_holder(self, reservation: Reservation) -> None:
+        if reservation is None or reservation is not self._held:
+            raise RuntimeError("not the current reservation")
 
     def release(self, reservation: Reservation) -> None:
         with self._lock:
-            self._held = False
-            self._kind = None
+            self._check_holder(reservation)
+            self._held = None
             self._released.notify_all()
 
     @property
@@ -104,9 +107,7 @@ class OpWorker:
         with self._lock:
             if self._shutting_down:
                 return "shutting_down"
-            if self._held:
-                return self._kind
-            return None
+            return None if self._held is None else self._held.kind
 
     # -- running work on the worker thread --------------------------------
 
@@ -115,6 +116,7 @@ class OpWorker:
         with self._lock:
             if self._stopped:
                 raise RuntimeError("the operation worker has stopped")
+            self._check_holder(reservation)
         box: dict[str, Any] = {}
         done = threading.Event()
 
@@ -153,7 +155,7 @@ class OpWorker:
         reservation was still held after ``timeout`` (the thread is left running)."""
         with self._lock:
             self._shutting_down = True
-            if not self._released.wait_for(lambda: not self._held, timeout):
+            if not self._released.wait_for(lambda: self._held is None, timeout):
                 return False
             self._stopped = True
         self._queue.put(None)
@@ -220,7 +222,8 @@ def _row(dd: DataDir, sid: str, banner_active: bool) -> dict:
     if status == "torn":
         return {"id": sid, "status": status, "code": "torn_tail"}
     if status == "failed":
-        return {"id": sid, "status": status, "code": "chain_broken"}
+        # With a damaged checkpoint log every session fails verification; say why.
+        return {"id": sid, "status": status, "code": "checkpoints_damaged" if banner_active else "chain_broken"}
     recs = chk.public.good_records
     plan = recs[0]
     settings = plan["settings"]
@@ -253,10 +256,17 @@ def _row(dd: DataDir, sid: str, banner_active: bool) -> dict:
 
 
 def session_list(dd: DataDir) -> dict:
-    """{banner, rows} per section 22.3/22.4. Never opens a vault directly."""
-    banner_active = bool(checkpoint_log_errors(dd))
-    rows = [_row(dd, sid, banner_active) for sid in _all_ids(dd)]
-    return {"banner": banner_active, "rows": rows}
+    """{banner, rows} per section 22.3/22.4. Never opens a vault directly.
+
+    ``banner`` is None, "checkpoints_damaged" or "io_error" (the checkpoint
+    log or the directory could not be read; no rows can be classified)."""
+    try:
+        banner_active = bool(checkpoint_log_errors(dd))
+        ids = _all_ids(dd)
+    except OSError:
+        return {"banner": "io_error", "rows": []}
+    rows = [_row(dd, sid, banner_active) for sid in ids]
+    return {"banner": "checkpoints_damaged" if banner_active else None, "rows": rows}
 
 
 # --------------------------------------------------------------------------
@@ -294,6 +304,8 @@ def repair(dd: DataDir, sid: str, clock: Clock) -> dict:
         additive_recover(dd, sid, clock)
     except RecoveryRefused:
         return {"ok": False, "code": "refused", "text": CODE_TEXT["refused"]}
+    except OSError:
+        return {"ok": False, "code": "io_error", "text": CODE_TEXT["io_error"]}
     return {"ok": True, "code": "ok", "text": CODE_TEXT["ok"]}
 
 
@@ -306,6 +318,8 @@ def recover(dd: DataDir, sid: str, clock: Clock) -> dict:
         additive_recover(dd, sid, clock)
     except RecoveryRefused:
         return {"ok": False, "code": "refused", "text": CODE_TEXT["refused"]}
+    except OSError:
+        return {"ok": False, "code": "io_error", "text": CODE_TEXT["io_error"]}
     return {"ok": True, "code": "ok", "text": CODE_TEXT["ok"]}
 
 
@@ -314,6 +328,8 @@ def repair_checkpoints(dd: DataDir) -> dict:
         _recovery_repair_checkpoints(dd)
     except RecoveryRefused:
         return {"ok": False, "code": "refused", "text": CODE_TEXT["refused"]}
+    except OSError:
+        return {"ok": False, "code": "io_error", "text": CODE_TEXT["io_error"]}
     return {"ok": True, "code": "ok", "text": CODE_TEXT["ok"]}
 
 
@@ -388,7 +404,11 @@ _PLAN_KEYS = {
 
 def plan_new(dd: DataDir, cfg: Config, overrides: dict, clock: Clock) -> dict:
     """plan new: checkpoint preflight, validate a COPY of cfg, never mutate cfg."""
-    if checkpoint_log_errors(dd):
+    try:
+        damaged = bool(checkpoint_log_errors(dd))
+    except OSError:
+        return {"ok": False, "code": "io_error", "text": CODE_TEXT["io_error"]}
+    if damaged:
         return {"ok": False, "code": "checkpoints_damaged", "text": CODE_TEXT["checkpoints_damaged"]}
     new_cfg = copy.deepcopy(cfg)
     for key, value in overrides.items():

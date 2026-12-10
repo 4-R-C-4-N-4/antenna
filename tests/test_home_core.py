@@ -145,6 +145,47 @@ def test_opworker_shutdown_refuses_new_work_but_finishes_admitted_op():
     assert w.busy == "shutting_down"
 
 
+def test_opworker_rejects_stale_reservation():
+    w = home_core.OpWorker()
+    r1 = w.reserve("op1")
+    w.release(r1)
+    r2 = w.reserve("op2")
+    with pytest.raises(RuntimeError):
+        w.release(r1)  # a stale holder cannot release someone else's reservation
+    assert w.busy == "op2"
+    with pytest.raises(RuntimeError):
+        w.run(r1, lambda: None)  # nor run work without holding it
+    assert w.run(r2, lambda: 7) == 7
+    w.release(r2)
+    w.shutdown(timeout=2)
+
+
+def test_checkpoint_log_read_error_gives_io_error_not_a_crash(dd, clock, monkeypatch):
+    import antenna.home_core as hc
+
+    finished_session(dd, clock, "CK")
+
+    def boom(_dd):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(hc, "checkpoint_log_errors", boom)
+    out = hc.session_list(dd)
+    assert out["banner"] == "io_error" and out["rows"] == []
+    res = hc.plan_new(dd, Config(), {}, clock)
+    assert res == {"ok": False, "code": "io_error", "text": hc.CODE_TEXT["io_error"]}
+    _no_leaks(out)
+
+
+def test_repair_checkpoints_io_error_is_a_code(dd, clock, monkeypatch):
+    import antenna.home_core as hc
+
+    def boom(_dd):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(hc, "_recovery_repair_checkpoints", boom)
+    assert hc.repair_checkpoints(dd)["code"] == "io_error"
+
+
 def test_opworker_held_reservation_can_still_run_after_shutdown_request():
     # A sitting keeps its reservation across calls; its final writes come after
     # the shutdown request (section 22.2) and must not hang.
@@ -350,10 +391,10 @@ def test_damaged_checkpoint_banner_disables_actions(dd, clock):
     with open(dd.checkpoints_path, "ab") as fh:
         fh.write(b"garbage-no-newline-that-is-not-json")
     listing = home_core.session_list(dd)
-    assert listing["banner"] is True
+    assert listing["banner"] == "checkpoints_damaged"
     row = [r for r in listing["rows"] if r["id"] == sid][0]
-    # a damaged checkpoint log makes every session fail verification too
-    assert row["status"] == "failed"
+    # a damaged checkpoint log makes every session fail verification too; the row says why
+    assert row["status"] == "failed" and row["code"] == "checkpoints_damaged"
     assert "can_start" not in row
 
 
