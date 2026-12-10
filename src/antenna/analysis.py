@@ -129,6 +129,8 @@ class Report:
     sessions: dict[str, dict] = field(default_factory=dict)
     pooled: dict | None = None
     ineligible: dict[str, str] = field(default_factory=dict)
+    session_lines: dict[str, list[str]] = field(default_factory=dict)
+    pooled_lines: list[str] = field(default_factory=list)
 
     def text(self) -> str:
         return "\n".join(self.lines)
@@ -253,6 +255,7 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
     for sd in datas:
         out, lines = session_report(sd)
         rep.sessions[sd.session] = out
+        rep.session_lines[sd.session] = lines
         rep.lines += lines + [""]
 
     if len(datas) > 1:
@@ -261,14 +264,14 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
         res = permutation_test(strata, seed_from(ids))
         used = [(sd.session, st.n_hi, st.n_lo) for sd, st in zip(datas, strata) if st.n_hi and st.n_lo]
         pooled: dict = {"sessions": [sd.session for sd in datas], "strata_used": used}
-        rep.lines.append(f"Pooled across {len(datas)} sessions  [exploratory]")
+        pl: list[str] = [f"Pooled across {len(datas)} sessions  [exploratory]"]
         if res is None:
             pooled["D"] = pooled["p"] = None
-            rep.lines.append("  Stratified HI-LO separation: n/a (no session has both completed arms)")
+            pl.append("  Stratified HI-LO separation: n/a (no session has both completed arms)")
         else:
             pooled["D"], pooled["p"], pooled["hits"] = float(res.statistic), res.p, res.hits
             used_txt = ", ".join(f"{sid} HI {h}/LO {l}" for sid, h, l in used)
-            rep.lines.append(
+            pl.append(
                 f"  Stratified HI-LO separation D = {float(res.statistic):+.5f} over {used_txt}; "
                 f"permutation p = {_fmt_p(res)}"
             )
@@ -287,16 +290,18 @@ def analyze(dd: DataDir, session_ids: list[str], *, peek: bool, clock: Clock) ->
         for (key, prior), (m, n, holds) in sorted(groups.items()):
             label = f"{key} prior Beta({prior[0]},{prior[1]})"
             if n == 0:
-                rep.lines.append(f"  Lean {label}: n/a")
+                pl.append(f"  Lean {label}: n/a")
                 continue
             ls = lean_summary(m, n, prior)
             ls["holds"] = holds
             pooled["lean"][label] = ls
-            rep.lines.append(
+            pl.append(
                 f"  Lean {label}: {holds} holds, matches {m}/{n}, q = {ls['mean']:.5f} "
                 f"[{ls['ci'][0]:.5f}, {ls['ci'][1]:.5f}], strength {ls['strength']}, lean {ls['lean']}"
             )
         rep.pooled = pooled
+        rep.pooled_lines = pl
+        rep.lines += pl
         rep.lines.append("")
 
     for sid, why in rep.ineligible.items():

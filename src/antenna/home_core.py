@@ -1,0 +1,392 @@
+"""Session home operations layer (spec section 22). No HTTP here.
+
+One worker thread (``OpWorker``) runs every store/verify/recovery/analysis
+operation; everything else in this module is pure logic that the worker
+calls through. Only ``verify_session``, ``additive_recover``,
+``repair_torn``, ``repair_checkpoints``, ``checkpoint_log_errors`` and
+``analyze`` ever touch a vault file, so this module reaches vaults only
+through those functions (never ``.vault_path``/``.vault_dir``/``.stream_path``).
+
+Diagnostics are a fixed, closed vocabulary of codes with fixed text
+(section 22.4): callers never see a raw verifier/recovery message, a
+record value, a hash or a quarantine filename.
+"""
+
+from __future__ import annotations
+
+import copy
+import queue
+import threading
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from antenna.analysis import INTERPRETATION, analyze
+from antenna.clock import Clock
+from antenna.config import Config, ConfigError
+from antenna.protocol import new_session
+from antenna.recovery import RecoveryRefused, additive_recover, repair_torn
+from antenna.recovery import repair_checkpoints as _recovery_repair_checkpoints
+from antenna.sources import OsEntropySource
+from antenna.store import DataDir
+from antenna.verify import checkpoint_log_errors, verify_session
+
+# --------------------------------------------------------------------------
+# Fixed diagnostic codes (never raw verifier/recovery text).
+# --------------------------------------------------------------------------
+
+CODE_TEXT: dict[str, str] = {
+    "ok": "Verification passed.",
+    "torn_tail": "The log has a torn tail from an incomplete write.",
+    "missing_log": "The public log is missing.",
+    "chain_broken": "Verification found a structural or schema error.",
+    "needs_recovery": "The session needs additive recovery before it can be used.",
+    "refused": "Recovery was refused; nothing was changed.",
+    "io_error": "An I/O error occurred reading session files.",
+    "checkpoints_damaged": "The checkpoint log is damaged.",
+    "bad_request": "The request was invalid.",
+    "not_eligible": "This action is not available for this session's status.",
+    "no_complete_sessions": "No complete sessions are available to report on.",
+    "failed": "The session failed verification.",
+    "torn": "The session's log has a torn tail.",
+    "failed_after_peek": "Verification failed after the peek was recorded.",
+}
+
+STATUS_PRIORITY = ("missing", "torn", "failed", "needs recovery", "complete", "in progress", "planned")
+
+
+# --------------------------------------------------------------------------
+# OpWorker (section 22.2)
+# --------------------------------------------------------------------------
+
+
+class Reservation:
+    """A held slot on the single operation reservation. Opaque to callers."""
+
+    __slots__ = ("kind",)
+
+    def __init__(self, kind: str):
+        self.kind = kind
+
+
+class OpWorker:
+    """One dedicated worker thread; the only thread that touches the store."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._held = False
+        self._kind: str | None = None
+        self._shutting_down = False
+        self._queue: "queue.SimpleQueue[Any]" = queue.SimpleQueue()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    # -- reservation ------------------------------------------------------
+
+    def reserve(self, kind: str) -> Reservation | None:
+        """Non-blocking atomic acquire of the single operation reservation."""
+        with self._lock:
+            if self._shutting_down or self._held:
+                return None
+            self._held = True
+            self._kind = kind
+            return Reservation(kind)
+
+    def release(self, reservation: Reservation) -> None:
+        with self._lock:
+            self._held = False
+            self._kind = None
+
+    @property
+    def busy(self) -> str | None:
+        with self._lock:
+            if self._shutting_down:
+                return "shutting_down"
+            if self._held:
+                return self._kind
+            return None
+
+    # -- running work on the worker thread --------------------------------
+
+    def run(self, reservation: Reservation, fn: Callable[..., Any], *args, **kwargs) -> Any:
+        """Execute fn(*args, **kwargs) on the worker thread; re-raise its exception here."""
+        box: dict[str, Any] = {}
+        done = threading.Event()
+
+        def task() -> None:
+            try:
+                box["value"] = fn(*args, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 - re-raised to the caller below
+                box["exc"] = exc
+            finally:
+                done.set()
+
+        self._queue.put(task)
+        done.wait()
+        if "exc" in box:
+            raise box["exc"]
+        return box["value"]
+
+    def _loop(self) -> None:
+        while True:
+            task = self._queue.get()
+            if task is None:
+                return
+            task()
+
+    # -- shutdown (section 22.2) ------------------------------------------
+
+    def shutdown(self) -> None:
+        """Refuse new reservations; let an admitted op finish; stop the thread."""
+        with self._lock:
+            self._shutting_down = True
+        self._queue.put(None)
+        self._thread.join()
+
+
+# --------------------------------------------------------------------------
+# Status / listing (section 22.3, 22.4)
+# --------------------------------------------------------------------------
+
+
+def _all_ids(dd: DataDir) -> list[str]:
+    return sorted(set(dd.session_ids()) | set(dd.checkpoint_targets()))
+
+
+def _classify(dd: DataDir, sid: str) -> tuple[str, Any]:
+    """Return (status, SessionCheck). May raise OSError."""
+    chk = verify_session(dd, sid)
+    if not chk.public.exists:
+        return "missing", chk
+    if chk.errors:
+        return ("torn" if chk.torn else "failed"), chk
+    if chk.needs:
+        return "needs recovery", chk
+    recs = chk.public.good_records
+    if any(r["type"] == "session_end" for r in recs):
+        return "complete", chk
+    if any(r["type"] in ("hold", "aborted") for r in recs):
+        return "in progress", chk
+    return "planned", chk
+
+
+def _classify_safe(dd: DataDir, sid: str) -> tuple[str, Any]:
+    try:
+        return _classify(dd, sid)
+    except OSError:
+        return "failed", None
+
+
+def _eligibility(status: str, plan: dict, settings: dict, banner_active: bool) -> dict:
+    if banner_active:
+        return {"can_start": False, "can_peek": False, "can_repair": False, "can_recover": False}
+    src = OsEntropySource()
+    start = status in ("planned", "in progress", "needs recovery") and plan.get("v", 0) >= 2 and (
+        settings.get("source"),
+        settings.get("generation"),
+    ) == (src.name, src.generation)
+    return {
+        "can_start": start,
+        "can_peek": status in ("planned", "in progress"),
+        "can_repair": status == "torn",
+        "can_recover": status == "needs recovery",
+    }
+
+
+def _row(dd: DataDir, sid: str, banner_active: bool) -> dict:
+    try:
+        status, chk = _classify(dd, sid)
+    except OSError:
+        return {"id": sid, "status": "failed", "code": "io_error"}
+    if status == "missing":
+        return {"id": sid, "status": status, "code": "missing_log"}
+    if status == "torn":
+        return {"id": sid, "status": status, "code": "torn_tail"}
+    if status == "failed":
+        return {"id": sid, "status": status, "code": "chain_broken"}
+    recs = chk.public.good_records
+    plan = recs[0]
+    settings = plan["settings"]
+    attempted = sum(1 for r in recs if r["type"] in ("hold", "aborted"))
+    completed = sum(1 for r in recs if r["type"] == "hold")
+    aborted = sum(1 for r in recs if r["type"] == "aborted")
+    aborts_by_reason: dict[str, int] = {}
+    for r in recs:
+        if r["type"] == "aborted":
+            aborts_by_reason[r["reason"]] = aborts_by_reason.get(r["reason"], 0) + 1
+    row = {
+        "id": sid,
+        "plan_time": plan["at"],
+        "slots": dict(plan["slots"]),
+        "feedback": settings["feedback"],
+        "hold_bits": settings["hold_bits"],
+        "rate": settings["bits_per_second"],
+        "input_modes": list(settings["input_modes"]),
+        "status": status,
+        "attempted": attempted,
+        "completed": completed,
+        "aborted": aborted,
+        "aborts_by_reason": aborts_by_reason,
+        "sittings": sum(1 for r in recs if r["type"] == "sitting_start"),
+        "peeks": sum(1 for r in recs if r["type"] == "peek"),
+        "last_at": recs[-1]["at"],
+    }
+    row.update(_eligibility(status, plan, settings, banner_active))
+    return row
+
+
+def session_list(dd: DataDir) -> dict:
+    """{banner, rows} per section 22.3/22.4. Never opens a vault directly."""
+    banner_active = bool(checkpoint_log_errors(dd))
+    rows = [_row(dd, sid, banner_active) for sid in _all_ids(dd)]
+    return {"banner": banner_active, "rows": rows}
+
+
+# --------------------------------------------------------------------------
+# Verify / repair / recover (section 22.4)
+# --------------------------------------------------------------------------
+
+
+def _verify_code(dd: DataDir, sid: str) -> str:
+    try:
+        chk = verify_session(dd, sid)
+    except OSError:
+        return "io_error"
+    if not chk.public.exists:
+        return "missing_log"
+    if chk.errors:
+        return "torn_tail" if chk.torn else "chain_broken"
+    if chk.needs:
+        return "needs_recovery"
+    return "ok"
+
+
+def verify(dd: DataDir, ids: list[str]) -> dict:
+    """Per-session fixed codes. Empty ids verifies every listed session."""
+    targets = list(ids) if ids else _all_ids(dd)
+    return {"codes": {sid: _verify_code(dd, sid) for sid in targets}}
+
+
+def repair(dd: DataDir, sid: str, clock: Clock) -> dict:
+    """Repair torn tail (torn only): repair_torn then additive_recover."""
+    status, _chk = _classify_safe(dd, sid)
+    if status != "torn":
+        return {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
+    try:
+        repair_torn(dd, sid, clock)
+        additive_recover(dd, sid, clock)
+    except RecoveryRefused:
+        return {"ok": False, "code": "refused", "text": CODE_TEXT["refused"]}
+    return {"ok": True, "code": "ok", "text": CODE_TEXT["ok"]}
+
+
+def recover(dd: DataDir, sid: str, clock: Clock) -> dict:
+    """Recover (needs recovery only): additive_recover."""
+    status, _chk = _classify_safe(dd, sid)
+    if status != "needs recovery":
+        return {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
+    try:
+        additive_recover(dd, sid, clock)
+    except RecoveryRefused:
+        return {"ok": False, "code": "refused", "text": CODE_TEXT["refused"]}
+    return {"ok": True, "code": "ok", "text": CODE_TEXT["ok"]}
+
+
+def repair_checkpoints(dd: DataDir) -> dict:
+    try:
+        _recovery_repair_checkpoints(dd)
+    except RecoveryRefused:
+        return {"ok": False, "code": "refused", "text": CODE_TEXT["refused"]}
+    return {"ok": True, "code": "ok", "text": CODE_TEXT["ok"]}
+
+
+# --------------------------------------------------------------------------
+# Reports (section 22.4)
+# --------------------------------------------------------------------------
+
+
+def _ineligible_code(dd: DataDir, sid: str, peeked: bool) -> str:
+    if peeked:
+        return "failed_after_peek"
+    chk = verify_session(dd, sid)
+    if chk.errors:
+        return "torn" if chk.torn else "failed"
+    return "needs_recovery"
+
+
+def report_one(dd: DataDir, sid: str, peek: Any, confirm: Any, clock: Clock) -> dict:
+    """Report for one session; never Report.text()/.ineligible text."""
+    if not isinstance(peek, bool):
+        return {"ok": False, "code": "bad_request", "text": CODE_TEXT["bad_request"]}
+    if peek:
+        if confirm != sid:
+            return {"ok": False, "code": "bad_request", "text": CODE_TEXT["bad_request"]}
+        status, chk = _classify_safe(dd, sid)
+        if status not in ("planned", "in progress") or chk is None or not chk.clean:
+            return {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
+    rep = analyze(dd, [sid], peek=peek, clock=clock)
+    if sid in rep.ineligible:
+        code = _ineligible_code(dd, sid, peeked=peek)
+        return {"ok": False, "code": code, "text": CODE_TEXT[code]}
+    lines = rep.session_lines.get(sid, []) + [INTERPRETATION]
+    return {"ok": True, "lines": lines}
+
+
+def report_pooled(dd: DataDir, clock: Clock) -> dict:
+    """Pooled report over complete sessions. Never peeks."""
+    ids = [sid for sid in _all_ids(dd) if _classify_safe(dd, sid)[0] == "complete"]
+    rep = analyze(dd, ids, peek=False, clock=clock)
+    ineligible = {sid: _ineligible_code(dd, sid, peeked=False) for sid in rep.ineligible}
+    eligible = [sid for sid in ids if sid not in rep.ineligible]
+    if not eligible:
+        return {"ok": False, "code": "no_complete_sessions", "ineligible": ineligible}
+    if len(eligible) == 1:
+        sid = eligible[0]
+        lines = rep.session_lines.get(sid, []) + [INTERPRETATION]
+        return {"ok": True, "lines": lines, "ineligible": ineligible}
+    lines: list[str] = []
+    for sid in eligible:
+        lines += rep.session_lines.get(sid, [])
+    lines += rep.pooled_lines
+    lines.append(INTERPRETATION)
+    return {"ok": True, "lines": lines, "ineligible": ineligible}
+
+
+# --------------------------------------------------------------------------
+# Plans (section 22.5 "Plans" paragraph)
+# --------------------------------------------------------------------------
+
+_PLAN_KEYS = {
+    "hi": "target_hi",
+    "lo": "target_lo",
+    "baseline": "baseline",
+    "hold_bits": "hold_bits",
+    "rate": "bits_per_second",
+    "max_lateness_ms": "max_lateness_ms",
+    "feedback": "feedback",
+}
+
+
+def plan_new(dd: DataDir, cfg: Config, overrides: dict, clock: Clock) -> dict:
+    """plan new: checkpoint preflight, validate a COPY of cfg, never mutate cfg."""
+    if checkpoint_log_errors(dd):
+        return {"ok": False, "code": "checkpoints_damaged", "text": CODE_TEXT["checkpoints_damaged"]}
+    new_cfg = copy.deepcopy(cfg)
+    for key, value in overrides.items():
+        attr = _PLAN_KEYS.get(key)
+        if attr is None:
+            return {"ok": False, "code": "bad_request", "text": f"unknown key {key!r}"}
+        if key == "feedback":
+            if value not in ("none", "delayed"):
+                return {"ok": False, "code": "bad_request", "text": "feedback must be 'none' or 'delayed'"}
+        elif not isinstance(value, int) or isinstance(value, bool):
+            return {"ok": False, "code": "bad_request", "text": f"{key} must be an integer"}
+        setattr(new_cfg, attr, value)
+    try:
+        new_cfg.validate()
+    except ConfigError as exc:
+        return {"ok": False, "code": "bad_request", "text": str(exc)}
+    try:
+        sid = new_session(dd, new_cfg, clock)
+    except OSError:
+        return {"ok": False, "code": "io_error", "text": CODE_TEXT["io_error"]}
+    return {"ok": True, "id": sid}
