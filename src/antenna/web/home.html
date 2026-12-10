@@ -6,66 +6,328 @@
 <meta name="referrer" content="no-referrer">
 <title>antenna home</title>
 <style>
-  :root { color-scheme:dark; }
-  body { margin:1rem; background:#0e0e10; color:#e2e2e6; font-family: system-ui, sans-serif; }
-  button { font:inherit; padding:0.4rem 0.9rem; cursor:pointer; }
-  li { margin:0.3rem 0; }
-  #banner { color:#ff8a8a; }
+  :root { color-scheme:dark; --bg:#0e0e10; --panel:#16161a; --line:#26262b; --word:#e2e2e6; --dim:#a6a6af;
+    --faint:#7d7d87; --warn:#ffb38f; --bad:#ff8a8a; --ok:#9fd8a8; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--dim);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height:1.45; }
+  main { max-width:72rem; margin:0 auto; padding:1.5rem 1.25rem 4rem; }
+  header { display:flex; align-items:baseline; gap:1rem; flex-wrap:wrap; }
+  h1 { color:var(--word); font-size:1.6rem; letter-spacing:0.04em; margin:0; }
+  h2 { color:var(--word); font-size:1.05rem; margin:1.75rem 0 0.5rem; }
+  #dir { color:var(--faint); font-family:ui-monospace, monospace; font-size:0.85rem; flex:1; word-break:break-all; }
+  button { font:inherit; color:var(--word); background:transparent; border:1px solid #585860; border-radius:0.25rem;
+    min-height:36px; padding:0.25rem 0.75rem; cursor:pointer; }
+  button.primary { border-color:var(--word); }
+  button.danger { border-color:var(--warn); color:var(--warn); }
+  button:disabled { opacity:0.4; cursor:default; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+  .bar { display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; margin:0.75rem 0; }
+  #banner, #msg { margin:0.75rem 0; padding:0.6rem 0.8rem; border-radius:0.25rem; background:var(--panel); }
+  #banner { color:var(--bad); }
+  #msg.bad { color:var(--bad); }
+  #msg.ok { color:var(--ok); }
+  [hidden] { display:none !important; }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:0.92rem; }
+  th, td { text-align:left; padding:0.45rem 0.5rem 0.45rem 0; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--faint); font-weight:400; }
+  td.id { font-family:ui-monospace, monospace; color:var(--word); white-space:nowrap; }
+  td.actions { white-space:nowrap; }
+  td.actions button { margin:0 0.25rem 0.25rem 0; }
+  .st { white-space:nowrap; }
+  .st-complete { color:var(--ok); }
+  .st-torn, .st-failed, .st-missing { color:var(--bad); }
+  .st-needs-recovery { color:var(--warn); }
+  .small { color:var(--faint); font-size:0.82rem; }
+  .warn { color:var(--warn); }
+  form.plan { display:grid; grid-template-columns:repeat(auto-fill, minmax(9rem, 1fr)); gap:0.6rem 1rem;
+    background:var(--panel); padding:1rem; border-radius:0.25rem; }
+  form.plan label { display:flex; flex-direction:column; gap:0.2rem; font-size:0.85rem; }
+  form.plan .wide { grid-column:1/-1; margin:0; }
+  input, select { font:inherit; color:var(--word); background:var(--bg); border:1px solid #3a3a42;
+    border-radius:0.25rem; padding:0.3rem 0.4rem; }
+  pre { white-space:pre-wrap; background:var(--panel); color:var(--word); padding:0.9rem; border-radius:0.25rem;
+    font-size:0.85rem; margin:0; }
+  dialog { background:var(--panel); color:var(--dim); border:1px solid #3a3a42; border-radius:0.4rem; max-width:32rem; }
+  dialog::backdrop { background:rgba(0,0,0,0.6); }
+  dialog p { margin:0 0 0.8rem; }
+  dialog input { width:100%; font-family:ui-monospace, monospace; }
 </style>
 </head>
 <body>
-<h1>antenna</h1>
-<p id="dir"></p>
-<p id="banner"></p>
-<button id="refresh" type="button">Refresh</button>
-<ul id="list"></ul>
+<main>
+  <header>
+    <h1>antenna</h1>
+    <span id="dir"></span>
+    <button id="quit" type="button" class="danger">Quit</button>
+  </header>
+  <p id="banner" hidden></p>
+  <p id="msg" role="status" hidden></p>
+  <div id="app" hidden>
+    <div class="bar">
+      <button id="refresh" type="button">Refresh</button>
+      <button id="new" type="button" class="primary">New plan</button>
+      <button id="verify-all" type="button">Verify all</button>
+      <button id="pooled" type="button">Pooled report</button>
+      <button id="repair-ck" type="button" hidden>Repair checkpoint log</button>
+    </div>
+    <form id="plan" class="plan" hidden>
+      <label>HI slots<input name="hi" type="number" min="0" max="10000" placeholder="config"></label>
+      <label>LO slots<input name="lo" type="number" min="0" max="10000" placeholder="config"></label>
+      <label>baseline slots<input name="baseline" type="number" min="0" max="10000" placeholder="config"></label>
+      <label>hold bits<input name="hold_bits" type="number" min="1" max="10000" placeholder="config"></label>
+      <label>bits / second<input name="rate" type="number" min="1" max="500" placeholder="config"></label>
+      <label>max lateness ms<input name="max_lateness_ms" type="number" min="1" placeholder="config"></label>
+      <label>feedback<select name="feedback"><option value="">config</option><option>none</option><option>delayed</option></select></label>
+      <div class="bar wide"><button type="submit" class="primary">Create plan</button><button type="button" id="plan-cancel">Cancel</button></div>
+      <p class="small wide">Empty fields use the config file's values. A plan is fixed once created: its slot
+        order is sealed in the vault.</p>
+    </form>
+    <div class="scroll"><table>
+      <thead><tr><th>session</th><th>status</th><th>planned (UTC)</th><th>slots HI / LO / base</th>
+        <th>attempted</th><th>completed</th><th>aborted</th><th>sittings</th><th>peeks</th><th>actions</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <p id="empty" class="small" hidden>No sessions yet. Create a plan to start.</p>
+    <section id="out" hidden>
+      <h2 id="out-title"></h2>
+      <pre id="out-text"></pre>
+    </section>
+  </div>
+</main>
+
+<dialog id="peek">
+  <p><b class="warn">Peek at an incomplete session?</b></p>
+  <p>Outcomes stay hidden until every slot is attempted. A peek is written to the session's log before anything
+     is shown, and the session is labelled <b>exploratory</b> from then on. This cannot be undone.</p>
+  <p>Type the session id to confirm: <span class="small" id="peek-id"></span></p>
+  <p><input id="peek-confirm" autocomplete="off" spellcheck="false" aria-label="session id"></p>
+  <div class="bar"><button id="peek-cancel" type="button">Cancel</button>
+    <button id="peek-go" type="button" class="danger" disabled>Peek and record it</button></div>
+</dialog>
+
 <script>
 "use strict";
 (function () {
-  const hash = location.hash.slice(1);
-  if (hash) {
-    sessionStorage.setItem("antenna-home-token", hash);
-    history.replaceState(null, "", location.pathname);
-  }
-  const token = sessionStorage.getItem("antenna-home-token");
   const $ = (id) => document.getElementById(id);
-  if (!token) {
-    $("list").textContent = "open the URL printed in the terminal";
-    return;
+  const KEY = "antenna-home-token";
+  const frag = location.hash.slice(1);
+  if (frag) { sessionStorage.setItem(KEY, frag); history.replaceState(null, "", location.pathname); }
+  const token = sessionStorage.getItem(KEY);
+
+  function say(text, kind) {
+    const m = $("msg");
+    m.hidden = !text; m.textContent = text || ""; m.className = kind || "";
   }
-  async function refresh() {
-    const r = await fetch("/api/sessions", { headers: { "X-Antenna-Token": token }, cache: "no-store" });
-    if (!r.ok) { $("list").textContent = "error " + r.status; return; }
-    const data = await r.json();
-    $("banner").textContent = data.banner ? "checkpoint log is damaged" : "";
-    $("list").innerHTML = "";
-    for (const row of data.rows) {
-      const li = document.createElement("li");
-      const canStart = row.can_start;
-      li.textContent = `${row.id}: ${row.status} `;
-      if (canStart) {
-        const btn = document.createElement("button");
-        btn.textContent = "Start";
-        btn.addEventListener("click", () => sit(row.id));
-        li.appendChild(btn);
+  if (!token) { say("Open the URL printed in the terminal where `antenna home` is running.", "bad"); return; }
+
+  async function api(method, path, body) {
+    const opts = { method, cache: "no-store", headers: { "X-Antenna-Token": token } };
+    if (method === "POST") { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body || {}); }
+    let r;
+    try { r = await fetch(path, opts); } catch (e) { return { status: 0, data: { code: "offline" } }; }
+    let data = {};
+    try { data = await r.json(); } catch (e) { /* no body */ }
+    return { status: r.status, data };
+  }
+  const CODE_TEXT = {
+    busy: "Another operation is running; try again in a moment.",
+    shutting_down: "antenna home is shutting down.",
+    offline: "antenna home is not running. Start it again and open the printed URL.",
+    io_error: "An I/O error occurred reading or writing the data directory.",
+    not_eligible: "That action is not available for this session now.",
+    bad_request: "The request was not accepted.",
+    bind_failed: "Could not open a port for the sitting.",
+  };
+  function failure(res) {
+    if (res.status === 403) return "Not authorized. Open the URL printed in the terminal.";
+    const d = res.data || {};
+    return d.text || CODE_TEXT[d.code] || ("Request failed (" + (d.code || res.status) + ").");
+  }
+
+  let busy = false;
+  function setBusy(b) {
+    busy = b;
+    document.querySelectorAll("main button").forEach((x) => { if (x.id !== "quit") x.disabled = b; });
+  }
+  async function act(fn) {
+    if (busy) return;
+    setBusy(true);
+    try { await fn(); } finally { setBusy(false); }
+  }
+
+  function show(title, lines) {
+    $("out").hidden = false;
+    $("out-title").textContent = title;
+    $("out-text").textContent = lines.join("\n");
+    $("out").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  function cell(tr, text, cls) {
+    const td = document.createElement("td"); td.textContent = text;
+    if (cls) td.className = cls;
+    tr.appendChild(td); return td;
+  }
+  function button(parent, label, on, cls) {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener("click", () => act(on));
+    parent.appendChild(b); return b;
+  }
+
+  const STATUS_TEXT = { missing: "missing", torn: "torn tail", failed: "failed verification",
+    "needs recovery": "needs recovery", complete: "complete", "in progress": "in progress", planned: "planned" };
+
+  async function load() {
+    const st = await api("GET", "/api/state");
+    if (st.status !== 200) { $("app").hidden = true; say(failure(st), "bad"); return; }
+    $("dir").textContent = st.data.data_dir;
+    if (st.data.busy === "sitting") {            // back from a sitting that is still closing
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        const s2 = await api("GET", "/api/state");
+        if (s2.status !== 200 || s2.data.busy !== "sitting") break;
       }
-      $("list").appendChild(li);
+    }
+    const res = await api("GET", "/api/sessions");
+    if (res.status !== 200) { say(failure(res), "bad"); return; }
+    $("app").hidden = false;
+    render(res.data);
+  }
+
+  function render(data) {
+    const banner = $("banner");
+    banner.hidden = !data.banner;
+    banner.textContent = data.banner === "io_error"
+      ? "The data directory could not be read (I/O error)."
+      : "The checkpoint log is damaged. Every action except Verify is disabled until it is repaired.";
+    $("repair-ck").hidden = data.banner !== "checkpoints_damaged";
+    const tb = $("rows");
+    tb.textContent = "";
+    $("empty").hidden = data.rows.length > 0;
+    for (const r of data.rows.slice().reverse()) {          // newest first
+      const tr = document.createElement("tr");
+      cell(tr, r.id, "id");
+      const s = cell(tr, STATUS_TEXT[r.status] || r.status, "st st-" + r.status.replace(" ", "-"));
+      if (r.code && r.code !== "ok") s.title = r.code.replace(/_/g, " ");
+      if (r.plan_time === undefined) {                      // torn / failed / missing rows: id and status only
+        for (let i = 0; i < 7; i++) cell(tr, "");
+      } else {
+        cell(tr, r.plan_time.replace("T", " ").replace(/\.\d+Z$/, ""));
+        cell(tr, `${r.slots.target_hi} / ${r.slots.target_lo} / ${r.slots.baseline}`);
+        cell(tr, `${r.attempted} / ${r.slots.total}`);
+        cell(tr, String(r.completed));
+        const reasons = Object.entries(r.aborts_by_reason).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ");
+        cell(tr, r.aborted ? `${r.aborted} (${reasons})` : "0");
+        cell(tr, String(r.sittings));
+        cell(tr, String(r.peeks));
+      }
+      const a = cell(tr, "", "actions");
+      if (r.can_start) button(a, r.attempted ? "Continue" : "Start", () => sit(r.id), "primary");
+      if (r.plan_time !== undefined && !data.banner) button(a, "Report", () => report(r.id));
+      if (r.can_peek) button(a, "Peek…", () => openPeek(r.id), "danger");
+      if (r.can_repair) button(a, "Repair torn tail", () => repairOp(r.id, "repair", "Repair the torn tail of " + r.id + "?"));
+      if (r.can_recover) button(a, "Recover", () => repairOp(r.id, "recover", "Run additive recovery on " + r.id + "?"));
+      button(a, "Verify", () => verify([r.id]));
+      tb.appendChild(tr);
     }
   }
+
   async function sit(id) {
-    const r = await fetch(`/api/sessions/${id}/sit`, {
-      method: "POST", cache: "no-store",
-      headers: { "Content-Type": "application/json", "X-Antenna-Token": token },
-      body: "{}",
-    });
-    const data = await r.json();
-    if (data.url) location.assign(data.url);
-    else refresh();
+    say("Starting the sitting…");
+    const res = await api("POST", `/api/sessions/${encodeURIComponent(id)}/sit`, {});
+    if (res.status === 200 && res.data.url) { location.assign(res.data.url); return; }
+    if (res.status === 200 && res.data.code === "complete") { say("Recovery closed the session; it is complete.", "ok"); return load(); }
+    say(failure(res), "bad");
   }
-  $("refresh").addEventListener("click", refresh);
-  fetch("/api/state", { headers: { "X-Antenna-Token": token }, cache: "no-store" })
-    .then((r) => r.json()).then((s) => { $("dir").textContent = s.data_dir; });
-  refresh();
+  async function report(id) {
+    const res = await api("POST", `/api/sessions/${encodeURIComponent(id)}/report`, { peek: false });
+    if (res.status === 200 && res.data.ok) { say(""); show("Report " + id, res.data.lines); }
+    else say(failure(res), "bad");
+  }
+
+  let peekId = null;
+  function openPeek(id) {
+    peekId = id;
+    $("peek-id").textContent = id;
+    $("peek-confirm").value = "";
+    $("peek-go").disabled = true;
+    $("peek").showModal();
+    $("peek-confirm").focus();
+  }
+  $("peek-confirm").addEventListener("input", () => { $("peek-go").disabled = $("peek-confirm").value !== peekId; });
+  $("peek-cancel").addEventListener("click", () => $("peek").close());
+  $("peek-go").addEventListener("click", () => {
+    const id = peekId;
+    if ($("peek-confirm").value !== id) return;
+    $("peek").close();
+    act(async () => {
+      const res = await api("POST", `/api/sessions/${encodeURIComponent(id)}/report`, { peek: true, confirm: id });
+      await load();
+      if (res.status === 200 && res.data.ok) { say("The peek was recorded; this session is now exploratory.", "ok"); show("Peek " + id, res.data.lines); }
+      else say(failure(res), "bad");
+    });
+  });
+
+  async function repairOp(id, kind, question) {
+    if (!confirm(question)) return;
+    const res = await api("POST", `/api/sessions/${encodeURIComponent(id)}/${kind}`, {});
+    const ok = res.status === 200 && res.data.ok;
+    await load();
+    say(ok ? "Done." : failure(res), ok ? "ok" : "bad");
+  }
+  async function verify(ids) {
+    const res = await api("POST", "/api/verify", { sessions: ids });
+    if (res.status !== 200) { say(failure(res), "bad"); return; }
+    const lines = Object.entries(res.data.codes).map(([id, code]) => `${id}: ${code.replace(/_/g, " ")}`);
+    say("");
+    show(ids.length === 1 ? "Verify " + ids[0] : "Verify all", lines.length ? lines : ["no sessions"]);
+  }
+
+  $("refresh").addEventListener("click", () => act(load));
+  $("verify-all").addEventListener("click", () => act(() => verify([])));
+  $("pooled").addEventListener("click", () => act(async () => {
+    const res = await api("POST", "/api/report", {});
+    const skipped = Object.entries((res.data && res.data.ineligible) || {})
+      .map(([id, c]) => `skipped ${id}: ${c.replace(/_/g, " ")}`);
+    if (res.status === 200 && res.data.ok) {
+      say(""); show("Pooled report (complete sessions only)", res.data.lines.concat(skipped.length ? ["", ...skipped] : []));
+    } else if (res.data && res.data.code === "no_complete_sessions") {
+      say(""); show("Pooled report", ["No complete sessions to report on yet.", ...skipped]);
+    } else say(failure(res), "bad");
+  }));
+  $("repair-ck").addEventListener("click", () => act(async () => {
+    if (!confirm("Repair the checkpoint log?")) return;
+    const res = await api("POST", "/api/repair-checkpoints", {});
+    const ok = res.status === 200 && res.data.ok;
+    await load();
+    say(ok ? "Checkpoint log repaired." : failure(res), ok ? "ok" : "bad");
+  }));
+  $("new").addEventListener("click", () => { $("plan").hidden = !$("plan").hidden; });
+  $("plan-cancel").addEventListener("click", () => { $("plan").hidden = true; });
+  $("plan").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const body = {};
+    for (const el of $("plan").elements) {
+      if (!el.name || el.value === "") continue;
+      body[el.name] = el.name === "feedback" ? el.value : Number(el.value);
+    }
+    act(async () => {
+      const res = await api("POST", "/api/plans", body);
+      if (res.status === 200 && res.data.ok) {
+        $("plan").hidden = true; $("plan").reset();
+        await load();
+        say("Created " + res.data.id + ".", "ok");
+      } else say(failure(res), "bad");
+    });
+  });
+  $("quit").addEventListener("click", async () => {
+    if (!confirm("Stop antenna home? A running sitting is ended and saved.")) return;
+    await api("POST", "/api/quit", {});
+    $("app").hidden = true;
+    say("antenna home has stopped. You can close this tab.", "ok");
+  });
+  act(load);
 })();
 </script>
 </body>

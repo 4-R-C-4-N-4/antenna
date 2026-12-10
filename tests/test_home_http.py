@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import threading
 import time
 
@@ -780,3 +781,13 @@ def test_stream_failing_while_sending_headers_releases_home_reservation(hs, dd, 
     while time.monotonic() < deadline and h.worker.busy is not None:
         time.sleep(0.1)
     assert h.worker.busy is None
+
+
+def test_home_page_is_self_contained_and_never_injects_html():
+    from antenna.home import _home_page_bytes
+
+    html = _home_page_bytes().decode()
+    assert not re.search(r"(src|href)\s*=", html)
+    assert not re.search(r"https?://", html)  # no external requests
+    assert "innerHTML" not in html and "insertAdjacentHTML" not in html  # server text is rendered as text only
+    assert "X-Antenna-Token" in html and "sessionStorage" in html
