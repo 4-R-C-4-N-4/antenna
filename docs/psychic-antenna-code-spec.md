@@ -1211,9 +1211,11 @@ keep Report and Verify. The server applies the same rules to a direct
   `plan`; status; slots attempted, completed and aborted, with aborts by
   reason; sitting count; peek count; time of the last record. They are
   computed from record types, those plan fields, `aborted.reason` and
-  the `at` of the last record. For `torn`, `failed` and `missing` rows,
-  those values come only from the verified prefix; if that prefix has no
-  plan, the row shows id and status only. No other field of any record is
+  the `at` of the last record. Slots attempted counts `hold` plus
+  `aborted` records, as in progress reports, so a `shown` slot awaiting
+  recovery is not counted until recovery writes its terminal record.
+  Rows with status `torn`, `failed` or `missing` show the id and status
+  only. No other field of any record is
   copied, because public `hold` records contain bits (section 21.7). Aborts by assigned arm, ones, matches and declared bits
   are never shown in the list.
 - **Diagnostics use fixed codes.** Verify, recover and status responses
@@ -1228,8 +1230,12 @@ keep Report and Verify. The server applies the same rules to a direct
   response carries the report lines of eligible sessions only. A session
   that `analyze` marks ineligible, on either verification pass, is
   returned as `{ok: false, code}` with a fixed code (`failed`, `torn`,
-  `needs_recovery`, `failed_after_peek`). The raw ineligibility text in
-  `Report` is never sent, because it can name a quarantine file.
+  `needs_recovery`, `failed_after_peek`).
+- **No report response ever uses `Report.text()` or `Report.ineligible`
+  text.** Single and pooled responses are built from the per-session
+  lines of the sessions that were eligible in that `analyze` call, the
+  pooled block when there is one, and a fixed code for every ineligible
+  session. Ineligibility text can name a quarantine file.
 - **Peek** is offered only for a session whose status is `in progress`
   or `planned` and that verifies cleanly. A peek request for any other
   session is 409 `{code: "not_eligible"}` and writes nothing; verification
@@ -1242,9 +1248,11 @@ keep Report and Verify. The server applies the same rules to a direct
   only if the second verification is clean. Otherwise the session is
   reported ineligible and no outcome bytes are sent.
 - **Pooled report** runs `analyze` with `peek=False` over the ids of
-  sessions whose status is `complete`. With zero such sessions the reply
-  is `{code: "no_complete_sessions"}`. With one it is that session's
-  report and no pooled block, matching the CLI. It never peeks.
+  sessions whose status is `complete`. The zero and one rules apply to
+  the sessions still eligible after that call. With zero the reply is
+  `{code: "no_complete_sessions"}` plus fixed codes for any that failed.
+  With one it is that session's report and no pooled block, matching
+  the CLI. It never peeks.
 
 ### 22.5 HTTP contract
 
@@ -1289,7 +1297,9 @@ random per process).
 Reports use POST because a peek writes, and because every report should
 pass the Origin check.
 
-**Plans.** Each request copies the loaded config, applies its overrides to
+**Plans.** Before writing anything, `/api/plans` checks
+`checkpoint_log_errors` and replies 409 `{code: "checkpoints_damaged"}`
+if there are any, as the CLI does. Each request copies the loaded config, applies its overrides to
 the copy, and validates the copy with the section 21.1 bounds. A request that
 fails validation writes nothing, and the next request starts from the
 config again. A bounds failure is 400 with the validation message. A
@@ -1317,10 +1327,13 @@ its checkpoint), and these are reported and recovered as there.
    `closed` to the runner. So a tab that drops during attach cannot leave
    home busy.
 4. The sitting URL's fragment carries the home port next to the
-   sitting token (`#<token>&home=<port>`). The page keeps both in memory
-   and shows a token-free link to the home origin when the sitting ends,
-   and also when its stream is lost before a final view. The home page takes its token from `sessionStorage`,
-   which is per origin and per tab. While `busy` is still `"sitting"`
+   sitting token (`#<token>&home=<port>`). The page keeps the token in
+   memory only. The home port is not secret, so it is also kept in the
+   sitting origin's `sessionStorage`, which survives a reload. The page
+   shows a token-free link to the home origin when the sitting ends,
+   when its stream is lost before a final view, and when a reloaded page
+   cannot attach. Back on home, the page takes its token from
+   `sessionStorage`, which is per origin and per tab. While `busy` is still `"sitting"`
    during teardown, the page polls `GET /api/state` every 250 ms for up
    to 10 s before loading the list. A tab without a stored token shows
    "open the URL printed in the terminal".
@@ -1345,7 +1358,8 @@ The `--ui term` sitting is not offered from home.
   slot.
 - **Lock:** while `home` runs, `antenna plan new` in a subprocess exits 2.
 - **Statuses:** each of `planned` (including after a no-attach sitting),
-  `in progress`, `complete`, `needs recovery`, `torn` with repairable and
+  `in progress`, `complete`, `needs recovery` (attempted count before and
+  after recovery), `torn` with repairable and
   protected tails (a refusal changes nothing), `missing`, `failed`, and the
   damaged-checkpoint banner. A malformed plan makes its own row fail while
   the other rows still list. A Tk-era plan is not offered Start. Every
@@ -1364,9 +1378,11 @@ The `--ui term` sitting is not offered from home.
   checkpoint on disk before the response. A failure in checkpointing or
   in the second verification yields no outcome bytes.
 - **Pooled:** zero, one and two complete sessions; incomplete sessions
-  excluded with no peek written.
+  excluded with no peek written; a quarantine fault injected between
+  selection and `analyze` gives a fixed code and no quarantine name.
 - **Plans:** an override does not leak into the next request, including
-  after a failed one. A write failure injected between the vault and
+  after a failed one. With a torn checkpoint log, `/api/plans` is 409 and
+  creates no files. A write failure injected between the vault and
   public writes is 500, and `verify-log` then reports the orphan vault. Unknown keys and out-of-bounds values are 400.
 - **HTTP:** missing or wrong token, foreign or duplicate Host, missing, `null`,
   duplicate or foreign Origin, wrong content type, oversized body, unknown
