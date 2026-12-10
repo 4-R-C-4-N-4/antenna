@@ -146,82 +146,78 @@ class HomeServer:
             fe = WebFrontEnd(port=0)
         except OSError:
             return "bind_failed", None
-        runner = Runner(controller, self.clock, fe.render, liveness_s=LIVENESS_S)
-        fe.attach(runner)
-        fe.start()
-        return "ok", (fe, runner)
+        try:
+            runner = Runner(controller, self.clock, fe.render, liveness_s=LIVENESS_S)
+            fe.attach(runner)
+            fe.start()
+            return "ok", (fe, runner)
+        except Exception:
+            # serve_forever may not have started: shutdown() would deadlock.
+            fe.server.server_close()
+            raise
+
+    def _dispose_sit(self, reservation, fe=None) -> None:
+        """Release ownership even when the listener's close operation fails."""
+        try:
+            if fe is not None:
+                try:
+                    fe.close()
+                except Exception:
+                    # Retry the individual cleanup steps without losing the reservation.
+                    try:
+                        fe.server.shutdown()
+                    finally:
+                        fe.server.server_close()
+        finally:
+            with self._sit_lock:
+                self._active = None
+            self.worker.release(reservation)
 
     def _start_sit(self, sid: str, reservation) -> tuple[int, dict]:
+        fe = None
+        handed_off = False
         try:
             code, payload = self.worker.run(reservation, self._sit_preflight, sid)
-        except RuntimeError:
-            self.worker.release(reservation)
-            return 409, {"code": "shutting_down", "text": CODE_TEXT.get("refused", "")}
-        except OSError:
-            self.worker.release(reservation)
-            return 500, {"code": "io_error"}
-        if code == "missing":
-            self.worker.release(reservation)
-            return 404, None
-        if code == "complete":
-            self.worker.release(reservation)
-            return 200, {"ok": True, "code": "complete"}
-        if code == "not_eligible":
-            self.worker.release(reservation)
-            return 409, {"code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
-        if code == "bind_failed":
-            self.worker.release(reservation)
-            return 500, {"code": "bind_failed"}
-        fe, runner = payload
-        cancel = threading.Event()
-        with self._sit_lock:
-            self._active = (reservation, fe, runner, cancel)
-        if self.shutdown_requested.is_set():
-            runner.interrupted = True
-            fe.close()
+            if code == "missing":
+                return 404, None
+            if code == "complete":
+                return 200, {"ok": True, "code": "complete"}
+            if code == "not_eligible":
+                return 409, {"code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
+            if code == "bind_failed":
+                return 500, {"code": "bind_failed"}
+            fe, runner = payload
+            cancel = threading.Event()
             with self._sit_lock:
-                self._active = None
-            self.worker.release(reservation)
-            return 409, {"code": "shutting_down", "text": CODE_TEXT.get("refused", "")}
-        try:
+                self._active = (reservation, fe, runner, cancel)
+            if self.shutdown_requested.is_set():
+                return 409, {"code": "shutting_down"}
             threading.Thread(target=self._supervise_sit, args=(reservation, fe, runner, cancel), daemon=True).start()
-        except RuntimeError:
-            # The supervisor thread never started: clean up exactly as a
-            # late shutdown would (close the listener, drop the active
-            # marker, release the reservation) instead of stranding the
-            # reservation in "sitting" forever (section 22.2).
-            try:
-                fe.close()
-            except OSError:
-                pass
-            with self._sit_lock:
-                self._active = None
-            self.worker.release(reservation)
+            handed_off = True
+            return 200, {"ok": True, "url": f"{fe.origin}/#{fe.token}&home={self.port}"}
+        except Exception:
             return 500, {"code": "io_error"}
-        url = f"{fe.origin}/#{fe.token}&home={self.port}"
-        return 200, {"ok": True, "url": url}
+        finally:
+            if not handed_off:
+                self._dispose_sit(reservation, fe)
 
     def _supervise_sit(self, reservation, fe: WebFrontEnd, runner: Runner, cancel) -> None:
-        deadline = time.monotonic() + ATTACH_TIMEOUT_S
-        attached = False
-        while time.monotonic() < deadline:
-            if fe.connected.wait(0.2):
-                attached = True
-                break
-            if cancel.is_set() or self.shutdown_requested.is_set():
-                break
-        if self.shutdown_requested.is_set():
-            runner.interrupted = True
+        try:
+            deadline = time.monotonic() + ATTACH_TIMEOUT_S
             attached = False
-        if attached:
-            try:
+            while time.monotonic() < deadline:
+                if fe.connected.wait(0.2):
+                    attached = True
+                    break
+                if cancel.is_set() or self.shutdown_requested.is_set():
+                    break
+            if self.shutdown_requested.is_set():
+                runner.interrupted = True
+                attached = False
+            if attached:
                 self.worker.run(reservation, runner.run)
-            except Exception:
-                pass
-        fe.close()
-        with self._sit_lock:
-            self._active = None
-        self.worker.release(reservation)
+        finally:
+            self._dispose_sit(reservation, fe)
 
     # -- generic reserve/run helper --------------------------------------
 
