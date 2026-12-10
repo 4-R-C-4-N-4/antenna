@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import queue
+import re
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -27,7 +28,7 @@ from antenna.protocol import new_session
 from antenna.recovery import RecoveryRefused, additive_recover, repair_torn
 from antenna.recovery import repair_checkpoints as _recovery_repair_checkpoints
 from antenna.sources import OsEntropySource
-from antenna.store import DataDir
+from antenna.store import DataDir, chain_errors, read_log
 from antenna.verify import checkpoint_log_errors, verify_session
 
 # --------------------------------------------------------------------------
@@ -52,6 +53,8 @@ CODE_TEXT: dict[str, str] = {
 }
 
 STATUS_PRIORITY = ("missing", "torn", "failed", "needs recovery", "complete", "in progress", "planned")
+
+_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 # --------------------------------------------------------------------------
@@ -168,8 +171,27 @@ class OpWorker:
 # --------------------------------------------------------------------------
 
 
+def _validated_checkpoint_targets(dd: DataDir) -> list[str]:
+    """Checkpoint target ids that are safe to enumerate: the checkpoint log's
+    structural chain and hashes must verify (otherwise nothing in it is
+    trusted), and each id must match a strict safe pattern -- no '/', no
+    '..', no absolute paths -- so a damaged record can never be used to
+    build a path outside the sessions directory."""
+    st = read_log(dd.checkpoints_path)
+    if not st.exists:
+        return []
+    if chain_errors(st, "*"):
+        return []  # the checkpoint log itself is untrusted; the banner covers this
+    targets = {
+        r["target_session"]
+        for r in st.good_records
+        if r.get("type") == "checkpoint" and isinstance(r.get("target_session"), str)
+    }
+    return sorted(t for t in targets if _SAFE_ID.match(t))
+
+
 def _all_ids(dd: DataDir) -> list[str]:
-    return sorted(set(dd.session_ids()) | set(dd.checkpoint_targets()))
+    return sorted(set(dd.session_ids()) | set(_validated_checkpoint_targets(dd)))
 
 
 def _classify(dd: DataDir, sid: str) -> tuple[str, Any]:
@@ -220,7 +242,15 @@ def _row(dd: DataDir, sid: str, banner_active: bool) -> dict:
     if status == "missing":
         return {"id": sid, "status": status, "code": "missing_log"}
     if status == "torn":
-        return {"id": sid, "status": status, "code": "torn_tail"}
+        return {
+            "id": sid,
+            "status": status,
+            "code": "torn_tail",
+            "can_start": False,
+            "can_peek": False,
+            "can_repair": not banner_active,
+            "can_recover": False,
+        }
     if status == "failed":
         # With a damaged checkpoint log every session fails verification; say why.
         return {"id": sid, "status": status, "code": "checkpoints_damaged" if banner_active else "chain_broken"}
@@ -338,15 +368,6 @@ def repair_checkpoints(dd: DataDir) -> dict:
 # --------------------------------------------------------------------------
 
 
-def _ineligible_code(dd: DataDir, sid: str, peeked: bool) -> str:
-    if peeked:
-        return "failed_after_peek"
-    chk = verify_session(dd, sid)
-    if chk.errors:
-        return "torn" if chk.torn else "failed"
-    return "needs_recovery"
-
-
 def report_one(dd: DataDir, sid: str, peek: Any, confirm: Any, clock: Clock) -> dict:
     """Report for one session; never Report.text()/.ineligible text."""
     if not isinstance(peek, bool):
@@ -359,7 +380,7 @@ def report_one(dd: DataDir, sid: str, peek: Any, confirm: Any, clock: Clock) -> 
             return {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
     rep = analyze(dd, [sid], peek=peek, clock=clock)
     if sid in rep.ineligible:
-        code = _ineligible_code(dd, sid, peeked=peek)
+        code = rep.ineligible_codes.get(sid, "failed")
         return {"ok": False, "code": code, "text": CODE_TEXT[code]}
     lines = list(rep.session_lines.get(sid, []))
     if not rep.sessions.get(sid, {}).get("progress_only"):
@@ -371,7 +392,7 @@ def report_pooled(dd: DataDir, clock: Clock) -> dict:
     """Pooled report over complete sessions. Never peeks."""
     ids = [sid for sid in _all_ids(dd) if _classify_safe(dd, sid)[0] == "complete"]
     rep = analyze(dd, ids, peek=False, clock=clock)
-    ineligible = {sid: _ineligible_code(dd, sid, peeked=False) for sid in rep.ineligible}
+    ineligible = {sid: rep.ineligible_codes.get(sid, "failed") for sid in rep.ineligible}
     eligible = [sid for sid in ids if sid not in rep.ineligible]
     if not eligible:
         return {"ok": False, "code": "no_complete_sessions", "ineligible": ineligible}

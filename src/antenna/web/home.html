@@ -147,9 +147,14 @@
   }
 
   let busy = false;
+  let bannerActive = false;
   function setBusy(b) {
     busy = b;
     document.querySelectorAll("main button").forEach((x) => { if (x.id !== "quit") x.disabled = b; });
+    if (!b) {                      // restore the persistent banner-driven disables
+      $("new").disabled = bannerActive;
+      $("pooled").disabled = bannerActive;
+    }
   }
   async function act(fn) {
     if (busy) return;
@@ -202,6 +207,13 @@
       ? "The data directory could not be read (I/O error)."
       : "The checkpoint log is damaged. Every action except Verify is disabled until it is repaired.";
     $("repair-ck").hidden = data.banner !== "checkpoints_damaged";
+    // While the banner is active, every control except Verify, Verify all,
+    // Refresh, Repair checkpoint log and Quit must stay disabled (the
+    // per-row buttons already gate on can_start/can_peek/can_repair/
+    // can_recover, which home_core clears while the banner is active).
+    bannerActive = !!data.banner;
+    $("new").disabled = bannerActive;
+    $("pooled").disabled = bannerActive;
     const tb = $("rows");
     tb.textContent = "";
     $("empty").hidden = data.rows.length > 0;
@@ -328,6 +340,11 @@
     say("antenna home has stopped. You can close this tab.", "ok");
   });
   act(load);
+  window.addEventListener("pageshow", (event) => {
+    // Restored from the browser's back/forward cache: the script's initial
+    // load already ran once, so refresh counts and poll for teardown now.
+    if (event.persisted) act(load);
+  });
 })();
 </script>
 </body>
