@@ -1210,9 +1210,11 @@ keep Report and Verify. The server applies the same rules to a direct
   condition, feedback, hold bits, rate and input modes from the public
   `plan`; status; slots attempted, completed and aborted, with aborts by
   reason; sitting count; peek count; time of the last record. They are
-  computed from record types and those plan fields only. No other field
-  of any record is copied, because public `hold` records contain bits
-  (section 21.7). Aborts by assigned arm, ones, matches and declared bits
+  computed from record types, those plan fields, `aborted.reason` and
+  the `at` of the last record. For `torn`, `failed` and `missing` rows,
+  those values come only from the verified prefix; if that prefix has no
+  plan, the row shows id and status only. No other field of any record is
+  copied, because public `hold` records contain bits (section 21.7). Aborts by assigned arm, ones, matches and declared bits
   are never shown in the list.
 - **Diagnostics use fixed codes.** Verify, recover and status responses
   carry codes from a fixed table (`ok`, `torn_tail`, `missing_log`,
@@ -1223,8 +1225,15 @@ keep Report and Verify. The server applies the same rules to a direct
   holds or vault scores. The CLI remains the way to see full diagnostics.
 - **Report** for one session goes through the `analyze` path with
   `peek=False`, so an incomplete session shows progress only. The
-  response is the report text; it is not post-processed.
-- **Peek** needs `{peek: true, confirm: "<id>"}`, where `peek` is the JSON
+  response carries the report lines of eligible sessions only. A session
+  that `analyze` marks ineligible, on either verification pass, is
+  returned as `{ok: false, code}` with a fixed code (`failed`, `torn`,
+  `needs_recovery`, `failed_after_peek`). The raw ineligibility text in
+  `Report` is never sent, because it can name a quarantine file.
+- **Peek** is offered only for a session whose status is `in progress`
+  or `planned` and that verifies cleanly. A peek request for any other
+  session is 409 `{code: "not_eligible"}` and writes nothing; verification
+  rejects a peek after the last slot. It needs `{peek: true, confirm: "<id>"}`, where `peek` is the JSON
   value `true` and `confirm` equals the session id exactly. Anything else
   is 400 and writes nothing. The page asks the user to type the id and
   warns that the session becomes exploratory for good. The server then
@@ -1244,8 +1253,8 @@ random per process).
 
 - `GET /` serves the static, token-free page
   `antenna/web/home.html` (self-contained, the same CSP and headers as
-  the sitting page). Every `/api/*` request needs the canonical Host and
-  the token in `X-Antenna-Token`, checked before anything is read or done.
+  the sitting page). Every `/api/*` request needs exactly one Host header, equal to the
+  canonical one, and the token in `X-Antenna-Token`, checked before anything is read or done.
   Otherwise the reply is 403. A POST also needs exactly one `Origin`
   header equal to the home origin; a missing, `null`, foreign or
   duplicated Origin is 403. A POST also needs `Content-Type:
@@ -1281,15 +1290,21 @@ Reports use POST because a peek writes, and because every report should
 pass the Origin check.
 
 **Plans.** Each request copies the loaded config, applies its overrides to
-the copy, and validates the copy with the section 21.1 bounds. A failed
-request leaves no trace, and the next request starts from the config
-again. A bounds failure is 400 with the validation message.
+the copy, and validates the copy with the section 21.1 bounds. A request that
+fails validation writes nothing, and the next request starts from the
+config again. A bounds failure is 400 with the validation message. A
+write failure inside `plan new` is 500 `{code: "io_error"}`. It can leave
+the durable states of section 21.6 (an orphan vault, or a plan awaiting
+its checkpoint), and these are reported and recovered as there.
 
 ### 22.6 Sitting handoff
 
 1. The worker runs the checks and additive recovery of `session run`.
-   It then binds and starts a section 21.9 `WebFrontEnd` with its own
-   port and token. It opens no browser and writes no launch file. A bind
+   If the session is complete afterwards (for example, a crash after the
+   final `shown` that recovery closes with `session_end`), the reply is
+   200 `{ok: true, code: "complete"}` with no URL. The page shows that and
+   reloads the list. Otherwise the worker binds and starts a section 21.9
+   `WebFrontEnd` with its own port and token. It opens no browser and writes no launch file. A bind
    failure is 500 `{code: "bind_failed"}`, and the reservation is released.
 2. The reply to the initiating `/sit` request alone carries
    `{url}`, the sitting's private URL. The page replaces its own location
@@ -1301,8 +1316,10 @@ again. A bounds failure is 400 with the validation message.
    any failure, including one while response headers are written, delivers
    `closed` to the runner. So a tab that drops during attach cannot leave
    home busy.
-4. When the sitting ends, its final view carries a token-free link to
-   the home origin. The home page takes its token from `sessionStorage`,
+4. The sitting URL's fragment carries the home port next to the
+   sitting token (`#<token>&home=<port>`). The page keeps both in memory
+   and shows a token-free link to the home origin when the sitting ends,
+   and also when its stream is lost before a final view. The home page takes its token from `sessionStorage`,
    which is per origin and per tab. While `busy` is still `"sitting"`
    during teardown, the page polls `GET /api/state` every 250 ms for up
    to 10 s before loading the list. A tab without a stored token shows
@@ -1340,20 +1357,27 @@ The `--ui term` sitting is not offered from home.
   A vault reader that raises outside verification proves the list never
   opens a vault directly.
 - **Peek:** a missing or mismatched `confirm`, or a non-boolean `peek`,
-  is 400 and writes nothing. A valid peek leaves the `peek` record and its
+  is 400 and writes nothing. A peek on a complete or failing session is
+  409 and writes nothing. A quarantine fault injected before the second
+  verification yields `failed_after_peek` and no quarantine name in the
+  response. A valid peek leaves the `peek` record and its
   checkpoint on disk before the response. A failure in checkpointing or
   in the second verification yields no outcome bytes.
 - **Pooled:** zero, one and two complete sessions; incomplete sessions
   excluded with no peek written.
 - **Plans:** an override does not leak into the next request, including
-  after a failed one. Unknown keys and out-of-bounds values are 400.
-- **HTTP:** missing or wrong token, foreign Host, missing, `null`,
+  after a failed one. A write failure injected between the vault and
+  public writes is 500, and `verify-log` then reports the orphan vault. Unknown keys and out-of-bounds values are 400.
+- **HTTP:** missing or wrong token, foreign or duplicate Host, missing, `null`,
   duplicate or foreign Origin, wrong content type, oversized body, unknown
   id, path-like id: each gets its documented code and changes nothing.
   `OPTIONS` gets 405 without CORS headers. No request is logged.
 - **Handoff:** `/sit` returns a URL whose sitting completes over HTTP and
   SSE as in the section 21.10 web test. Home is 409 meanwhile. After the
-  sitting the list shows the new counts. A stream that fails while
+  sitting the list shows the new counts. A crash after the final `shown`
+  makes the next `/sit` return `code: "complete"` with no URL, and leaves
+  a session that verifies. When the stream is lost mid-sitting, the
+  sitting page shows the home link. A stream that fails while
   sending headers ends the sitting. The home token is rejected by the
   sitting server and the sitting token by home.
 - **Real browser:** one smoke run that lists sessions, creates a plan,
