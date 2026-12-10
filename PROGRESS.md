@@ -114,8 +114,12 @@ are applied. Being built in three steps:
    pooled report and quit (exit 0, lock released, `verify-log` ok). QA also found and
    fixed a sitting-page bug: a cue painted while the tab was hidden could never be held.
 
-242 tests pass. Codex code review 5 is running; the feature is not cleared until it
-reports SHIP.
+242 tests pass locally. Codex code review 5: NOT READY (12 defects: signal handling
+and handoff cleanup, HTTP framing and status codes, store reads off the worker, a
+failure view after handoff, page gaps, weak tests). Fixes are in progress on branches
+home-fix-a (HTTP/lifecycle) and home-fix-b (operations layer and page). CI on macOS
+fails the home subprocess signal test; that is part of home-fix-a. Not cleared to use
+until a follow-up review reports SHIP.
 
 The public demo is live at https://4-r-c-4-n-4.github.io/antenna/ and is linked
 from the main site's games section.
