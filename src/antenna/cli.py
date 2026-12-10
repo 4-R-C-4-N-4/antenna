@@ -57,6 +57,10 @@ def _parser() -> argparse.ArgumentParser:
     g = rc.add_mutually_exclusive_group(required=True)
     g.add_argument("session_id", nargs="?")
     g.add_argument("--checkpoints", action="store_true")
+
+    ho = sub.add_parser("home", help="serve the session home page (list, plan, sit, verify, repair)")
+    ho.add_argument("--port", type=int, default=0, help="loopback port (default: any free port)")
+    ho.add_argument("--no-browser", action="store_true", help="print the URL instead of opening a browser")
     return p
 
 
@@ -102,6 +106,8 @@ def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
         return cmd_verify(args.session_ids, dd)
     if args.cmd == "recover":
         return cmd_recover(args, dd, clock)
+    if args.cmd == "home":
+        return cmd_home(args, cfg, dd, clock)
     return EXIT_USAGE
 
 
@@ -207,48 +213,84 @@ def _checkpoints_damaged(dd: DataDir) -> bool:
     return False
 
 
-def cmd_session_run(args, dd: DataDir, clock) -> int:
+def session_preflight(dd: DataDir, sid: str, clock, ui: str):
+    """Checks + additive recovery of `session run` (spec 22.6 reuses this).
+
+    Returns (code, payload):
+      'checkpoints_damaged', None
+      'verify_errors', chk (SessionCheck, chk.errors non-empty)
+      'refused', exc (RecoveryRefused)
+      'controller_error', exc (EngineError|StoreError)
+      'complete', controller
+      'tk1', controller
+      'unsupported_input', controller
+      'ok', (controller, recovered_actions)
+    """
     from antenna.engine import EngineError, SessionController
     from antenna.recovery import RecoveryRefused, additive_recover
     from antenna.sources import OsEntropySource
     from antenna.verify import verify_session
 
+    if _checkpoints_damaged(dd):
+        return "checkpoints_damaged", None
+    chk = verify_session(dd, sid)
+    if chk.errors:
+        return "verify_errors", chk
+    recovered_actions: list[str] = []
+    if chk.needs:
+        try:
+            rep = additive_recover(dd, sid, clock)
+            recovered_actions = rep.actions
+        except RecoveryRefused as exc:
+            return "refused", exc
+    try:
+        controller = SessionController(dd, sid, OsEntropySource(), clock, ui=ui)
+    except (EngineError, StoreError) as exc:
+        return "controller_error", exc
+    if controller.finished:
+        return "complete", controller
+    if controller.plan["v"] == 1:
+        return "tk1", controller
+    supported = {"web": {"key", "pointer"}, "term": {"key"}}[ui]
+    if not supported & set(controller.settings["input_modes"]):
+        return "unsupported_input", controller
+    return "ok", (controller, recovered_actions)
+
+
+def cmd_session_run(args, dd: DataDir, clock) -> int:
     sid = args.session_id
     if not dd.public_path(sid).exists():
         ui_term.err(f"no such session: {sid}")
         return EXIT_USAGE
-    if _checkpoints_damaged(dd):
+    code, payload = session_preflight(dd, sid, clock, args.ui)
+    if code == "checkpoints_damaged":
         return EXIT_VERIFY
-    chk = verify_session(dd, sid)
-    if chk.errors:
+    if code == "verify_errors":
+        chk = payload
         for e in chk.errors[:10]:
             ui_term.err(e)
         if chk.torn:
             ui_term.err(f"run `antenna recover {sid}` to repair the torn tail")
         return EXIT_VERIFY
-    if chk.needs:
-        try:
-            rep = additive_recover(dd, sid, clock)
-        except RecoveryRefused as exc:
-            ui_term.err(f"recovery refused: {exc}")
-            return EXIT_VERIFY
-        for a in rep.actions:
-            ui_term.info(f"recovered: {a}")
-    try:
-        controller = SessionController(dd, sid, OsEntropySource(), clock, ui=args.ui)
-    except (EngineError, StoreError) as exc:
-        ui_term.err(str(exc))
+    if code == "refused":
+        ui_term.err(f"recovery refused: {payload}")
+        return EXIT_VERIFY
+    if code == "controller_error":
+        ui_term.err(str(payload))
         return EXIT_USAGE
-    if controller.finished:
+    if code == "complete":
         ui_term.info(f"session {sid} is already complete")
         return EXIT_OK
-    if controller.plan["v"] == 1:
+    if code == "tk1":
         ui_term.err("Tk-era sessions can be verified and analyzed, but cannot resume; create a new plan")
         return EXIT_USAGE
-    supported = {"web": {"key", "pointer"}, "term": {"key"}}[args.ui]
-    if not supported & set(controller.settings["input_modes"]):
+    if code == "unsupported_input":
+        controller = payload
         ui_term.err(f"this plan's inputs {controller.settings['input_modes']} cannot be used with --ui {args.ui}")
         return EXIT_USAGE
+    controller, recovered_actions = payload
+    for a in recovered_actions:
+        ui_term.info(f"recovered: {a}")
     reason = _run_web(args, controller, clock) if args.ui == "web" else _run_term(controller, clock)
     if reason is None:
         return EXIT_USAGE
@@ -454,6 +496,57 @@ def cmd_recover(args, dd: DataDir, clock) -> int:
     for a in rep.actions or ["nothing to do"]:
         ui_term.info(a)
     return EXIT_OK
+
+
+def cmd_home(args, cfg: Config, dd: DataDir, clock) -> int:
+    import webbrowser
+
+    from antenna.home import HomeServer
+
+    try:
+        hs = HomeServer(dd, cfg, clock, port=args.port)
+    except OSError as exc:
+        ui_term.err(f"cannot listen on 127.0.0.1:{args.port}: {exc.strerror or exc}")
+        return EXIT_USAGE
+    hs.start()
+    ui_term.info(f"antenna home: {dd.root.resolve()}")
+    ui_term.info(f"open this in a browser on this machine:\n  {hs.url}")
+    if not args.no_browser:
+        launch = hs.launch_file()
+        webbrowser.open(launch.as_uri())
+    with _interrupts_to_home(hs):
+        hs.shutdown_requested.wait()
+    hs.worker.shutdown(timeout=65.0)
+    hs.close()
+    return EXIT_OK
+
+
+class _interrupts_to_home:
+    """SIGINT, SIGTERM and SIGHUP are shutdown requests (section 22.1/22.2)."""
+
+    def __init__(self, hs):
+        self.hs = hs
+        self.old: dict = {}
+
+    def __enter__(self):
+        import signal
+
+        def handler(signum, frame):
+            self.hs.request_shutdown()
+
+        for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+            if sig is not None:
+                try:
+                    self.old[sig] = signal.signal(sig, handler)
+                except (ValueError, OSError):
+                    pass
+        return self
+
+    def __exit__(self, *exc):
+        import signal
+
+        for sig, h in self.old.items():
+            signal.signal(sig, h)
 
 
 if __name__ == "__main__":

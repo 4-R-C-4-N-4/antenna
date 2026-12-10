@@ -54,7 +54,7 @@ def test_network_only_in_web_and_doctor():
     for name, tree in _modules():
         net = _imports(tree) & {"socket", "urllib", "http", "requests", "webbrowser"}
         if net:
-            assert name in ("web", "cli"), (name, net)
+            assert name in ("web", "cli", "home"), (name, net)
     # web.py listens on loopback only
     src = (SRC / "web.py").read_text(encoding="utf-8")
     assert '("127.0.0.1", port)' in src and "0.0.0.0" not in src
@@ -66,7 +66,7 @@ WRITE_ATTRS = {"write_bytes", "write_text", "truncate", "unlink", "rename", "wri
 def test_only_store_writes_files():
     # web.py writes one private launch file outside the data dir (spec 21.9)
     for name, tree in _modules():
-        if name in ("store", "web"):
+        if name in ("store", "web", "home"):
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):

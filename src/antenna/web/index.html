@@ -48,9 +48,20 @@
 <script>
 "use strict";
 (function () {
-  const token = location.hash.slice(1);
+  const frag = location.hash.slice(1);
+  const homeIdx = frag.indexOf("&home=");
+  const token = homeIdx >= 0 ? frag.slice(0, homeIdx) : frag;
+  const homePort = homeIdx >= 0 ? frag.slice(homeIdx + 6) : sessionStorage.getItem("antenna-home-port");
+  if (homePort) sessionStorage.setItem("antenna-home-port", homePort);
   history.replaceState(null, "", location.pathname);   // keep the token out of the address bar
   const $ = (id) => document.getElementById(id);
+  function homeLink() {
+    if (!homePort) return "";
+    const url = location.protocol + "//127.0.0.1:" + homePort + "/";
+    const span = document.createElement("span");
+    span.textContent = " " + url;
+    return span;
+  }
   let client = null, ended = false, lost = false;
   let rendered = 0;        // seq of the last view actually painted
   let armed = 0, latest = 0;
@@ -77,7 +88,12 @@
     streamController.abort();
     document.body.className = "stopped";
     $("status").textContent = "disconnected";
-    $("hint").textContent = "run the command again";
+    if (homePort) {
+      $("hint").textContent = "return home:";
+      $("hint").appendChild(homeLink());
+    } else {
+      $("hint").textContent = "run the command again";
+    }
     $("bar").style.width = "0";
   }
 
@@ -95,6 +111,10 @@
     if ($("status").textContent !== v.status) $("status").textContent = v.status;
     $("hint").textContent = v.phase === "ready" || (v.phase === "sealed" && v.hint)
       ? "Enter to continue · Esc to stop" : v.hint;
+    if (v.ended && homePort) {
+      $("hint").textContent = (v.hint ? v.hint + " " : "") + "return home:";
+      $("hint").appendChild(homeLink());
+    }
     $("bar").style.width = (100 * v.progress) + "%";
     if (v.ended) ended = true;
     // acknowledge after the frame containing this view has been painted
@@ -114,6 +134,7 @@
       $("status").textContent = resp.status === 409 ? "already open in another tab" : "not authorized";
       lost = true;
       $("hint").textContent = "Open the URL printed by antenna session run.";
+      if (homePort) { $("hint").textContent += " Or return home:"; $("hint").appendChild(homeLink()); }
       return;
     }
     const reader = resp.body.getReader();

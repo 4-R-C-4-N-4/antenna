@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>antenna home</title>
+<style>
+  :root { color-scheme:dark; }
+  body { margin:1rem; background:#0e0e10; color:#e2e2e6; font-family: system-ui, sans-serif; }
+  button { font:inherit; padding:0.4rem 0.9rem; cursor:pointer; }
+  li { margin:0.3rem 0; }
+  #banner { color:#ff8a8a; }
+</style>
+</head>
+<body>
+<h1>antenna</h1>
+<p id="dir"></p>
+<p id="banner"></p>
+<button id="refresh" type="button">Refresh</button>
+<ul id="list"></ul>
+<script>
+"use strict";
+(function () {
+  const hash = location.hash.slice(1);
+  if (hash) {
+    sessionStorage.setItem("antenna-home-token", hash);
+    history.replaceState(null, "", location.pathname);
+  }
+  const token = sessionStorage.getItem("antenna-home-token");
+  const $ = (id) => document.getElementById(id);
+  if (!token) {
+    $("list").textContent = "open the URL printed in the terminal";
+    return;
+  }
+  async function refresh() {
+    const r = await fetch("/api/sessions", { headers: { "X-Antenna-Token": token }, cache: "no-store" });
+    if (!r.ok) { $("list").textContent = "error " + r.status; return; }
+    const data = await r.json();
+    $("banner").textContent = data.banner ? "checkpoint log is damaged" : "";
+    $("list").innerHTML = "";
+    for (const row of data.rows) {
+      const li = document.createElement("li");
+      const canStart = row.can_start;
+      li.textContent = `${row.id}: ${row.status} `;
+      if (canStart) {
+        const btn = document.createElement("button");
+        btn.textContent = "Start";
+        btn.addEventListener("click", () => sit(row.id));
+        li.appendChild(btn);
+      }
+      $("list").appendChild(li);
+    }
+  }
+  async function sit(id) {
+    const r = await fetch(`/api/sessions/${id}/sit`, {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Antenna-Token": token },
+      body: "{}",
+    });
+    const data = await r.json();
+    if (data.url) location.assign(data.url);
+    else refresh();
+  }
+  $("refresh").addEventListener("click", refresh);
+  fetch("/api/state", { headers: { "X-Antenna-Token": token }, cache: "no-store" })
+    .then((r) => r.json()).then((s) => { $("dir").textContent = s.data_dir; });
+  refresh();
+})();
+</script>
+</body>
+</html>
