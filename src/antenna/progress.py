@@ -1,8 +1,9 @@
 """Practice progress across finished sessions (spec section 23).
 
 Outcomes come only from sessions that are complete and verify cleanly, the
-same rule as `analyze` without --peek. Unfinished sessions are counted, never
-scored. Nothing here writes to the data directory.
+same rule as `analyze` without --peek. Completion is read from the public
+log first; unfinished sessions are counted, never verified for scores and
+never scored. Nothing here writes to the data directory.
 """
 
 from __future__ import annotations
@@ -10,15 +11,34 @@ from __future__ import annotations
 import math
 
 from antenna.analysis import load_session
-from antenna.store import DataDir
+from antenna.store import DataDir, read_log
 from antenna.verify import verify_session
 
-LUCK_Z = 1.96  # the "usual range" luck gives: 95% around one half
+LUCK_LEVEL = 0.95
+EXACT_UP_TO = 5000  # bits; beyond this the normal approximation is used
+
+
+def _binomial_quantile(n: int, prob: float) -> int:
+    """Smallest k with P(X <= k) >= prob for X ~ Binomial(n, 1/2)."""
+    log_half_n = n * math.log(0.5)
+    total = 0.0
+    for k in range(n + 1):
+        total += math.exp(math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1) + log_half_n)
+        if total >= prob - 1e-12:
+            return k
+    return n
 
 
 def luck_range(n_bits: int) -> tuple[float, float]:
-    half = LUCK_Z * math.sqrt(0.25 / n_bits)
-    return 0.5 - half, 0.5 + half
+    """Central 95% range of the share of matches that chance alone gives.
+
+    Exact fair-binomial quantiles up to EXACT_UP_TO bits, then the normal
+    approximation; always within [0, 1]."""
+    tail = (1 - LUCK_LEVEL) / 2
+    if n_bits <= EXACT_UP_TO:
+        return _binomial_quantile(n_bits, tail) / n_bits, _binomial_quantile(n_bits, 1 - tail) / n_bits
+    half = 1.959963984540054 * math.sqrt(0.25 / n_bits)
+    return max(0.0, 0.5 - half), min(1.0, 0.5 + half)
 
 
 def _tally(rows: list[dict]) -> dict | None:
@@ -26,16 +46,22 @@ def _tally(rows: list[dict]) -> dict | None:
         return None
     m = sum(r["matches"] for r in rows)
     n = sum(r["bits"] for r in rows)
-    lo, hi = luck_range(n)
-    return {
+    out = {
         "sessions": len(rows),
         "holds": sum(r["holds"] for r in rows),
+        "aborted": sum(r["aborted"] for r in rows),
         "matches": m,
         "bits": n,
-        "rate": m / n,
-        "luck": [lo, hi],
-        "minutes": round(sum(r["minutes"] for r in rows), 1),
+        "rate": m / n if n else None,
+        "luck": list(luck_range(n)) if n else None,
+        "minutes": round(sum(r["_seconds"] for r in rows) / 60, 1),
     }
+    return out
+
+
+def _is_complete(dd: DataDir, sid: str) -> bool:
+    log = read_log(dd.public_path(sid))
+    return log.exists and any(r.get("type") == "session_end" for r in log.good_records)
 
 
 def progress(dd: DataDir, session_ids: list[str]) -> dict:
@@ -44,18 +70,26 @@ def progress(dd: DataDir, session_ids: list[str]) -> dict:
     Each finished session gives the share of target bits that went the way
     the cue asked (ones for HI, zeros for LO). ``kind`` is ``measured`` for
     plans without feedback and ``practice`` for plans with delayed feedback;
-    the two are totalled separately. May raise OSError.
+    the two are totalled separately. Session-local read errors are counted
+    under ``unreadable``; other I/O errors propagate.
     """
     sessions: list[dict] = []
     unfinished = 0
     unreadable = 0
     for sid in sorted(session_ids):
-        chk = verify_session(dd, sid)
+        try:
+            if not _is_complete(dd, sid):
+                unfinished += 1
+                continue
+            chk = verify_session(dd, sid)
+        except OSError:
+            unreadable += 1
+            continue
         if chk.errors or chk.needs or not chk.public.exists:
             unreadable += 1
             continue
         sd = load_session(chk)
-        if not sd.complete:
+        if not sd.complete:  # cannot happen after _is_complete, kept as a guard
             unfinished += 1
             continue
         m = n = holds = 0
@@ -67,8 +101,6 @@ def progress(dd: DataDir, session_ids: list[str]) -> dict:
             m += k if d == 1 else nb - k
             n += nb
             holds += 1
-        if n == 0:
-            continue
         settings = sd.plan["settings"]
         end = next(r for r in chk.public.good_records if r["type"] == "session_end")
         notes = []
@@ -76,10 +108,11 @@ def progress(dd: DataDir, session_ids: list[str]) -> dict:
             notes.append("peeked")
         if sd.recovered:
             notes.append("repaired")
-        lo, hi = luck_range(n)
+        seconds = sum(h["n_bits"] for h in sd.holds) / settings["bits_per_second"]
         sessions.append(
             {
                 "id": sid,
+                "ended_at": end["at"],
                 "date": end["at"][:10],
                 "kind": "measured" if sd.feedback == "none" else "practice",
                 "notes": notes,
@@ -88,28 +121,27 @@ def progress(dd: DataDir, session_ids: list[str]) -> dict:
                 "hold_seconds": round(settings["hold_bits"] / settings["bits_per_second"], 1),
                 "matches": m,
                 "bits": n,
-                "rate": m / n,
-                "luck": [lo, hi],
-                "minutes": round(
-                    sum(h["n_bits"] for h in sd.holds) / settings["bits_per_second"] / 60, 1
-                ),
+                "rate": m / n if n else None,
+                "luck": list(luck_range(n)) if n else None,
+                "minutes": round(seconds / 60, 1),
+                "_seconds": seconds,
             }
         )
-    sessions.sort(key=lambda r: (r["date"], r["id"]))
+    sessions.sort(key=lambda r: (r["ended_at"], r["id"]))
     running: dict[str, list[dict]] = {"measured": [], "practice": []}
     for r in sessions:
         running[r["kind"]].append(r)
         r["running_rate"] = _tally(running[r["kind"]])["rate"]
-    return {
-        "sessions": sessions,
-        "totals": {kind: _tally(rows) for kind, rows in running.items()},
-        "unfinished": unfinished,
-        "unreadable": unreadable,
-    }
+    totals = {kind: _tally(rows) for kind, rows in running.items()}
+    for r in sessions:
+        del r["_seconds"]
+    return {"sessions": sessions, "totals": totals, "unfinished": unfinished, "unreadable": unreadable}
 
 
-def _scale(rate: float, width: int = 21, span: float = 0.03) -> str:
+def _scale(rate: float | None, width: int = 21, span: float = 0.03) -> str:
     """A text strip from 50%-span to 50%+span: '|' marks 50%, '●' the rate."""
+    if rate is None:
+        return ""
     cells = ["·"] * width
     mid = width // 2
     cells[mid] = "|"
@@ -126,6 +158,10 @@ def verdict(rate: float, luck: list[float]) -> str:
     return "within the luck range"
 
 
+def _pct(x: float | None, digits: int = 1) -> str:
+    return "n/a" if x is None else f"{100 * x:.{digits}f}%"
+
+
 def text_lines(data: dict, short_id) -> list[str]:
     """Plain-language lines for the terminal."""
     rows = data["sessions"]
@@ -135,36 +171,44 @@ def text_lines(data: dict, short_id) -> list[str]:
     else:
         out.append("Share of bits that went the way you asked, per finished session (luck gives 50%).")
         out.append("")
-        head = ("DATE", "SESSION", "KIND", "HOLDS", "YOUR WAY", "LUCK RANGE", "47%      50%      53%")
+        head = ("DATE", "SESSION", "KIND", "HOLDS", "ABORTED", "MINUTES", "YOUR WAY", "LUCK RANGE", "RUNNING",
+                "47%      50%      53%")
         table: list[tuple[str, ...]] = [head]
         for r in rows:
             kind = r["kind"] + (" (" + ", ".join(r["notes"]) + ")" if r["notes"] else "")
+            luck = "n/a" if r["luck"] is None else f"{_pct(r['luck'][0])}-{_pct(r['luck'][1])}"
             table.append(
                 (
                     r["date"],
                     short_id(r["id"]),
                     kind,
                     f"{r['holds']} x {r['hold_seconds']:g}s",
-                    f"{100 * r['rate']:.1f}%",
-                    f"{100 * r['luck'][0]:.1f}-{100 * r['luck'][1]:.1f}%",
+                    str(r["aborted"]),
+                    f"{r['minutes']:g}",
+                    _pct(r["rate"]),
+                    luck,
+                    _pct(r["running_rate"]),
                     _scale(r["rate"]),
                 )
             )
         widths = [max(len(t[i]) for t in table) for i in range(len(head) - 1)]
         for t in table:
-            out.append("  ".join(c.ljust(w) for c, w in zip(t, widths)) + "  " + t[-1])
+            out.append(("  ".join(c.ljust(w) for c, w in zip(t, widths)) + "  " + t[-1]).rstrip())
         for kind in ("measured", "practice"):
             tot = data["totals"][kind]
             if not tot:
                 continue
             out.append("")
+            n_s = tot["sessions"]
+            if tot["rate"] is None:
+                out.append(f"All {kind} sessions: {n_s} finished, no completed HI or LO holds to score yet.")
+                continue
             out.append(
-                f"All {kind} sessions: {100 * tot['rate']:.2f}% of {tot['bits']:,} bits went your way "
-                f"over {tot['sessions']} session{'s' if tot['sessions'] != 1 else ''} "
-                f"({tot['minutes']:g} minutes of holding)."
+                f"All {kind} sessions: {_pct(tot['rate'], 2)} of {tot['bits']:,} bits went your way "
+                f"over {n_s} session{'s' if n_s != 1 else ''} ({tot['minutes']:g} minutes of holding)."
             )
             out.append(
-                f"  Luck alone usually lands between {100 * tot['luck'][0]:.2f}% and {100 * tot['luck'][1]:.2f}% "
+                f"  Luck alone usually lands between {_pct(tot['luck'][0], 2)} and {_pct(tot['luck'][1], 2)} "
                 f"for this many bits: {verdict(tot['rate'], tot['luck'])}."
             )
         if data["totals"]["practice"]:

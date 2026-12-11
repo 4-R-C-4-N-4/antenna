@@ -78,10 +78,13 @@ _LATER_SECTIONS = {"speller", "llm"}
 
 def load_config(path: Path | None) -> Config:
     cfg = Config()
-    if path is None or not path.exists():
-        return cfg.validate()
-    if not path.is_file():
-        raise ConfigError(f"{path}: not a file")
+    try:
+        if path is None or not path.exists():
+            return cfg.validate()
+        if not path.is_file():
+            raise ConfigError(f"{path}: not a file")
+    except OSError as exc:
+        raise ConfigError(f"{path}: cannot check config ({type(exc).__name__}: {exc})") from exc
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:

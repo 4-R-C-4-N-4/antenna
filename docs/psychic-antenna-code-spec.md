@@ -553,7 +553,7 @@ antenna spell <plan>                        # Phase 2+
 antenna features propose|freeze|evaluate    # Phase 4
 antenna verify-log [session-id...]
 antenna recover <session-id> | --checkpoints
-antenna export <session-id> --csv           # Phase 1
+antenna export <session-id> --csv           # practice Phase 2
 ```
 
 Exit codes: 0 success, 2 usage/config/lock-busy error, 3 log verification
@@ -616,6 +616,15 @@ what helps practice, not by research questions.
 Each phase ships only when its tests pass on all three platforms. If
 sessions are tiring, fix hold length, session size and UI before adding
 features.
+
+Older phase labels in sections 3-17 and 20 predate this ordering. Read
+them as research tracks: "Phase 1" there means the calibration study
+track (sham feedback, held-out fits, shrinkage, confirmatory batches),
+"Phase 2" and "Phase 3" the speller tracks, and "Phase 4" the holistic
+track. CSV export moved to practice Phase 2. Section 21.1 lists the
+practice Phase 1 commands (`list`, `progress`, `plan new --quick`, the
+data-directory defaults) beside the Phase 0 contract because they share
+its CLI.
 
 ## 19. Risks and failure modes
 
@@ -694,9 +703,15 @@ features.
   directories (the data dir, the working directory and `./data`, two
   levels down) that do.
 - `antenna progress`: practice progress over finished sessions (section
-  23). Read-only; never creates a data directory.
+  23).
 - `antenna plan new --quick`: 25 HI + 25 LO + 10 baseline slots of 100
-  bits (5 s at the default rate). Explicit flags still override.
+  bits (5 s at the default 20 bits/s). Explicit flags still override.
+
+Read-only commands (`list`, `progress`, `verify-log`, `analyze` without
+`--peek`) never create the data directory or write a record. When the
+directory is absent they report an empty result without locking. Inside an
+existing directory they take the data lock like every command, which may
+create the empty `.lock` file; that file carries no data.
 - `antenna` with no arguments prints help with the typical workflow and
   exits 2. `antenna --version` (`-V`) prints the version and the install
   location; `doctor` prints the same first. The version has one source,
@@ -707,9 +722,10 @@ features.
 platform). `--config PATH` defaults to `./config.toml` when that file
 exists, else `config.toml` in the data directory; a missing config file
 means built-in defaults. A session id argument may be the full
-id or any ending (or beginning) that matches exactly one listed session;
-otherwise the command exits 2 naming the matches or pointing at
-`antenna list`.
+id, or a shortcut that exactly one listed session ends or begins with
+(endings and beginnings counted together); otherwise the command exits 2
+naming the matches or pointing at `antenna list`. Next-step hints show the
+four-hex ending only when it is such a shortcut.
 
 Installation: `uv tool install --python 3.12 .` from the checkout
 (or `pipx install …`) puts an `antenna` command on the PATH; uv also
@@ -1455,9 +1471,13 @@ Antenna is used as a practice space: a person sits sessions over weeks
 and wants to see how they go. Progress is a read-only view over
 **finished sessions only**, under the same rule as `analyze` without
 `--peek`: a session contributes outcomes only when it is complete and
-verifies cleanly (no errors, no pending recovery). Unfinished sessions are
-counted and never scored, so viewing progress never peeks and never
-writes. While the checkpoint log is damaged, progress is refused (CLI
+verifies cleanly (no errors, no pending recovery). Completion is read from
+the public log (`session_end`) before any verification; unfinished
+sessions are counted and never verified for scores or scored, so viewing
+progress never peeks and never writes. A session whose files cannot be
+read, or that fails verification, is counted under "need attention" and
+the other rows still show; other I/O errors fail the request (CLI exit 3,
+home 500). While the checkpoint log is damaged, progress is refused (CLI
 exit 3; home 409 `checkpoints_damaged`).
 
 Per finished session:
@@ -1466,12 +1486,20 @@ Per finished session:
   length in seconds, aborts, minutes of holding;
 - **your way**: matches / target bits, where a match is a one on a HI
   hold and a zero on a LO hold (baseline holds are excluded);
-- **luck range**: `0.5 ± 1.96·sqrt(0.25 / bits)`, the range chance alone
-  usually gives for that many bits;
+- **luck range**: the central 95% range of the share of matches under a
+  fair coin: exact Binomial(bits, ½) 2.5% and 97.5% quantiles divided by
+  bits up to 5,000 bits, and the normal approximation
+  `0.5 ± 1.96·sqrt(0.25 / bits)` above that, always within 0-100%;
 - **kind**: `measured` for `feedback none`, `practice` for `feedback
   delayed`; notes `peeked` and `repaired` when the analysis label would be
   exploratory for those reasons;
-- the running total of its kind up to and including that session.
+- the running total of its kind up to and including that session, in
+  order of the full `session_end` time, then id.
+
+A finished session without completed HI or LO holds (baseline-only, or
+every target hold aborted) still shows its row with aborts and time; its
+share, luck range and dot are "n/a" and it adds no bits to the totals.
+Rates and ranges use only completed target bits.
 
 Totals are reported separately for `measured` and `practice`, each with
 its own luck range and a plain verdict: within, above or below the luck
@@ -1485,9 +1513,12 @@ per kind) and the table. All values are rendered as text or SVG
 attributes, never HTML.
 
 Tests: only complete sessions are scored and unfinished ones are
-counted; the view writes nothing (no peek); matches and bits equal the
-vault scores; running totals; kinds totalled separately; refusal on a
-damaged checkpoint log over CLI and HTTP; token required.
+counted, without their vault being read for scores; the view writes
+nothing (no peek, no data directory, files byte-identical); matches and
+bits equal the vault scores; running totals and their order; kinds
+totalled separately; exact luck ranges for small sessions; sessions
+without target bits; a per-session read error; refusal on a damaged
+checkpoint log over CLI and HTTP; token required.
 
 ## Appendix A. Deferred designs
 

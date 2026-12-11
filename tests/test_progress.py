@@ -157,3 +157,106 @@ def test_progress_over_http(dd, clock):
         h.request_shutdown()
         assert h.worker.shutdown(timeout=2)
         h.close()
+
+
+# -- review 12 -----------------------------------------------------------------
+
+
+def test_luck_range_is_exact_for_small_sessions_and_bounded():
+    assert luck_range(1) == (0.0, 1.0)
+    assert luck_range(10) == (0.2, 0.8)
+    for n in (1, 2, 3, 7, 100, 4999, 5000, 5001, 20000):
+        lo, hi = luck_range(n)
+        assert 0.0 <= lo <= 0.5 <= hi <= 1.0
+    # the exact range and the approximation agree where they meet
+    assert abs(luck_range(5000)[1] - luck_range(5001)[1]) < 0.001
+
+
+def test_finished_session_without_target_bits_still_shows(dd, clock, capsys):
+    src = DeterministicSource(7)
+    sid = make_session(dd, clock, src, hi=0, lo=0, baseline=2, hold_bits=20)
+    run_full_session(dd, sid, src, clock)
+    data = progress(dd, dd.session_ids())
+    (row,) = data["sessions"]
+    assert row["id"] == sid and row["rate"] is None and row["luck"] is None and row["bits"] == 0
+    assert data["totals"]["measured"]["rate"] is None
+    assert cli.main(["--data-dir", str(dd.root), "progress"]) == 0
+    out = capsys.readouterr().out
+    assert "No finished sessions" not in out and "no completed HI or LO holds" in out
+
+
+def test_running_order_follows_completion_time(dd, clock):
+    first_planned = make_session(dd, clock, DeterministicSource(8), hi=2, lo=2, baseline=0, hold_bits=20)
+    second_planned = make_session(dd, clock, DeterministicSource(9), hi=2, lo=2, baseline=0, hold_bits=20)
+    run_full_session(dd, second_planned, DeterministicSource(9), clock)
+    clock.advance_ms(1000)
+    run_full_session(dd, first_planned, DeterministicSource(8), clock)
+    rows = progress(dd, dd.session_ids())["sessions"]
+    assert [r["id"] for r in rows] == [second_planned, first_planned]
+    m, n = _expected(dd, second_planned)
+    assert rows[0]["running_rate"] == m / n
+
+
+def test_unfinished_sessions_are_never_verified_for_scores(dd, clock, monkeypatch):
+    import antenna.progress as progress_mod
+
+    done = _finished(dd, clock, 10)
+    src = DeterministicSource(11)
+    open_sid = make_session(dd, clock, src, hi=2, lo=2, baseline=0, hold_bits=20)
+    real = progress_mod.verify_session
+
+    def guarded(dd_, sid):
+        assert sid != open_sid, "an unfinished session was verified for scores"
+        return real(dd_, sid)
+
+    monkeypatch.setattr(progress_mod, "verify_session", guarded)
+    data = progress(dd, dd.session_ids())
+    assert [r["id"] for r in data["sessions"]] == [done] and data["unfinished"] == 1
+
+
+def test_one_unreadable_session_does_not_blank_progress(dd, clock, monkeypatch):
+    import antenna.progress as progress_mod
+
+    good = _finished(dd, clock, 12)
+    bad = _finished(dd, clock, 13)
+    real = progress_mod.verify_session
+
+    def failing(dd_, sid):
+        if sid == bad:
+            raise PermissionError("private read error")
+        return real(dd_, sid)
+
+    monkeypatch.setattr(progress_mod, "verify_session", failing)
+    data = progress(dd, dd.session_ids())
+    assert [r["id"] for r in data["sessions"]] == [good] and data["unreadable"] == 1
+
+
+def test_read_only_commands_never_create_the_data_directory(tmp_path, capsys):
+    where = tmp_path / "absent"
+    for argv in (["list"], ["progress"], ["verify-log"], ["analyze"]):
+        assert cli.main(["--data-dir", str(where), *argv]) == 0, argv
+        assert not where.exists(), argv
+
+
+def test_shortcuts_count_endings_and_beginnings_together(dd, clock, capsys):
+    a = new_session(dd, Config(), clock, session_id="20260101-000000-2026")
+    b = new_session(dd, Config(), clock, session_id="20260202-000000-beef")
+    assert cli.main(["--data-dir", str(dd.root), "verify-log", "2026"]) == cli.EXIT_USAGE
+    assert a in capsys.readouterr().err
+    assert cli.resolve_session_id(dd, "beef") == b
+    rows = [{"id": a}, {"id": b}]
+    assert cli._short_id(a, rows) == a and cli._short_id(b, rows) == "beef"
+
+
+def test_unreadable_config_location_is_a_config_error(tmp_path, monkeypatch, capsys):
+    real_exists = Path.exists
+
+    def exists(self, *args, **kwargs):
+        if self.name == "config.toml":
+            raise PermissionError("denied")
+        return real_exists(self, *args, **kwargs)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "exists", exists)
+    assert cli.main(["--data-dir", str(tmp_path / "d"), "list"]) == cli.EXIT_USAGE
+    assert "config" in capsys.readouterr().err

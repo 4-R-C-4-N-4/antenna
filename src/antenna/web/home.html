@@ -84,7 +84,7 @@
       <label>bits / second<input name="rate" type="number" min="1" max="500" placeholder="config"></label>
       <label>max lateness ms<input name="max_lateness_ms" type="number" min="1" placeholder="config"></label>
       <label>feedback<select name="feedback"><option value="">config</option><option>none</option><option>delayed</option></select></label>
-      <div class="bar wide"><button type="button" id="plan-quick">Quick: 60 holds of 5 s</button>
+      <div class="bar wide"><button type="button" id="plan-quick">Quick: 60 holds of 100 bits (5 s at 20 bits/s)</button>
         <button type="submit" class="primary">Create plan</button><button type="button" id="plan-cancel">Cancel</button></div>
       <p class="small wide">Empty fields use the config file's values. A plan is fixed once created: its slot
         order is sealed in the vault.</p>
@@ -103,8 +103,8 @@
         the range luck alone usually gives for that many bits; the line is your running total
         (<span class="m-key">measured</span>, <span class="p-key">practice</span>).</p>
       <div class="scroll"><table>
-        <thead><tr><th>date</th><th>session</th><th>kind</th><th>holds</th><th>your way</th><th>luck range</th>
-          <th>minutes holding</th></tr></thead>
+        <thead><tr><th>date</th><th>session</th><th>kind</th><th>holds</th><th>aborted</th><th>your way</th>
+          <th>luck range</th><th>running</th><th>minutes holding</th></tr></thead>
         <tbody id="prog-rows"></tbody>
       </table></div>
       <p id="prog-note" class="small"></p>
@@ -338,7 +338,7 @@
       say(""); show("Pooled report", ["No complete sessions to report on yet.", ...skipped]);
     } else say(failure(res), "bad");
   }));
-  const pct = (x, d) => (100 * x).toFixed(d === undefined ? 1 : d) + "%";
+  const pct = (x, d) => x === null || x === undefined ? "n/a" : (100 * x).toFixed(d === undefined ? 1 : d) + "%";
   const SVGNS = "http://www.w3.org/2000/svg";
   function svgEl(parent, tag, attrs) {
     const e = document.createElementNS(SVGNS, tag);
@@ -347,10 +347,12 @@
   }
   function drawProgress(rows) {
     const box = $("prog-chart"); box.textContent = "";
+    rows = rows.filter((r) => r.rate !== null);
     if (!rows.length) return;
     const W = 640, H = 200, padL = 44, padR = 12, padT = 10, padB = 22;
     let span = 0.03;
     for (const r of rows) span = Math.max(span, Math.abs(r.rate - 0.5) + 0.005, r.luck[1] - 0.5 + 0.005);
+    span = Math.min(span, 0.5);                          // the axis never leaves 0-100%
     const y = (v) => padT + (H - padT - padB) * (0.5 + span - v) / (2 * span);
     const x = (i) => rows.length === 1 ? (W + padL - padR) / 2 : padL + (W - padL - padR) * i / (rows.length - 1);
     const svg = svgEl(box, "svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "progress chart" });
@@ -361,7 +363,8 @@
     }
     const colour = { measured: "#8fd3ff", practice: "#c6a8ff" };
     for (const kind of ["measured", "practice"]) {
-      const pts = rows.map((r, i) => [i, r]).filter(([, r]) => r.kind === kind).map(([i, r]) => `${x(i)},${y(r.running_rate)}`);
+      const pts = rows.map((r, i) => [i, r]).filter(([, r]) => r.kind === kind && r.running_rate !== null)
+        .map(([i, r]) => `${x(i)},${y(r.running_rate)}`);
       if (pts.length > 1) svgEl(svg, "polyline", { points: pts.join(" "), fill: "none", stroke: colour[kind], "stroke-width": 1.5, opacity: 0.6 });
     }
     rows.forEach((r, i) => {
@@ -387,8 +390,10 @@
     const parts = [];
     for (const kind of ["measured", "practice"]) {
       const t = d.totals[kind];
-      if (t) parts.push(`${kind[0].toUpperCase() + kind.slice(1)}: ${pct(t.rate, 2)} of ${t.bits.toLocaleString()} bits went your way `
-        + `over ${t.sessions} session${t.sessions === 1 ? "" : "s"} (luck: ${pct(t.luck[0], 2)}–${pct(t.luck[1], 2)}, ${where(t.rate, t.luck)}).`);
+      const Kind = kind[0].toUpperCase() + kind.slice(1), s = `${t ? t.sessions : 0} session${t && t.sessions === 1 ? "" : "s"}`;
+      if (t && t.rate === null) parts.push(`${Kind}: ${s} finished, no completed HI or LO holds to score yet.`);
+      else if (t) parts.push(`${Kind}: ${pct(t.rate, 2)} of ${t.bits.toLocaleString()} bits went your way `
+        + `over ${s} (luck: ${pct(t.luck[0], 2)}–${pct(t.luck[1], 2)}, ${where(t.rate, t.luck)}).`);
     }
     $("prog-sum").textContent = rows.length ? parts.join(" ") : "No finished sessions yet. Progress shows up once a session is complete.";
     drawProgress(rows);
@@ -397,8 +402,9 @@
       const tr = document.createElement("tr");
       cell(tr, r.date); cell(tr, r.id, "id");
       cell(tr, r.kind + (r.notes.length ? " (" + r.notes.join(", ") + ")" : ""));
-      cell(tr, `${r.holds} × ${r.hold_seconds} s`); cell(tr, pct(r.rate));
-      cell(tr, `${pct(r.luck[0])}–${pct(r.luck[1])}`); cell(tr, String(r.minutes));
+      cell(tr, `${r.holds} × ${r.hold_seconds} s`); cell(tr, String(r.aborted)); cell(tr, pct(r.rate));
+      cell(tr, r.luck ? `${pct(r.luck[0])}–${pct(r.luck[1])}` : "n/a"); cell(tr, pct(r.running_rate));
+      cell(tr, String(r.minutes));
       tb.appendChild(tr);
     }
     const note = [];

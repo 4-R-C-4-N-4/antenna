@@ -38,7 +38,11 @@ def default_data_dir() -> str:
 def default_config(data_dir: str) -> Path:
     """./config.toml when present, else config.toml in the data directory."""
     local = Path("config.toml")
-    return local if local.exists() else Path(data_dir) / "config.toml"
+    try:
+        found = local.exists()
+    except OSError as exc:
+        raise ConfigError(f"{local}: cannot check config ({type(exc).__name__}: {exc})") from exc
+    return local if found else Path(data_dir) / "config.toml"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -112,9 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.data_dir is None:
         args.data_dir = default_data_dir()
-    if args.config is None:
-        args.config = str(default_config(args.data_dir))
     try:
+        if args.config is None:
+            args.config = str(default_config(args.data_dir))
         cfg = load_config(Path(args.config))
     except ConfigError as exc:
         ui_term.err(f"config: {exc}")
@@ -123,10 +127,13 @@ def main(argv: list[str] | None = None) -> int:
     clock = SystemClock()
     if args.cmd == "doctor":
         return cmd_doctor(dd, args.entropy_check)
-    if args.cmd in ("list", "progress") and not dd.root.exists():
-        # Reading never creates a data directory as a side effect.
+    read_only = args.cmd in ("list", "progress", "verify-log") or (args.cmd == "analyze" and not args.peek)
+    if read_only and not dd.root.exists():
+        # Reading never creates a data directory; with no directory there is
+        # nothing to lock against. Inside an existing one, readers take the
+        # lock like everyone else (which may create the empty .lock file).
         try:
-            return cmd_list(dd) if args.cmd == "list" else cmd_progress(dd)
+            return _dispatch(args, cfg, dd, clock)
         except OSError as exc:
             ui_term.err(f"I/O error: {exc.strerror or exc}")
             return EXIT_VERIFY
@@ -202,7 +209,9 @@ def resolve_session_id(dd: DataDir, given: str) -> str:
     ids = _all_ids(dd)
     if given in ids:
         return given
-    matches = [s for s in ids if s.endswith(given)] or [s for s in ids if s.startswith(given)]
+    # Endings and beginnings count together: a shortcut is accepted only when
+    # exactly one session matches it either way.
+    matches = sorted({s for s in ids if s.endswith(given) or s.startswith(given)})
     if len(matches) == 1:
         return matches[0]
     where = dd.root.resolve()
@@ -285,7 +294,7 @@ def cmd_progress(dd: DataDir) -> int:
 def _short_id(sid: str, rows: list[dict]) -> str:
     """The 4-hex ending when it is unique in this directory, else the full id."""
     tail = sid.rsplit("-", 1)[-1]
-    return tail if sum(1 for r in rows if r["id"].endswith(tail)) == 1 else sid
+    return tail if sum(1 for r in rows if r["id"].endswith(tail) or r["id"].startswith(tail)) == 1 else sid
 
 
 def _find_data_dirs(dd: DataDir) -> list[tuple[Path, int]]:
@@ -400,8 +409,7 @@ def cmd_plan_new(args, cfg: Config, dd: DataDir, clock) -> int:
         f"  {cfg.target_hi} HI + {cfg.target_lo} LO + {cfg.baseline} baseline slots, "
         f"{cfg.hold_bits} bits at {cfg.bits_per_second}/s, feedback {cfg.feedback}"
     )
-    tail = sid.rsplit("-", 1)[-1]
-    short = tail if sum(1 for s in dd.session_ids() if s.endswith(tail)) == 1 else sid
+    short = _short_id(sid, [{"id": s} for s in dd.session_ids()])
     ui_term.info(f"  run it with: antenna session run {short}")
     return EXIT_OK
 
