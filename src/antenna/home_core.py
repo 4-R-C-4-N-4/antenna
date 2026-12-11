@@ -399,10 +399,11 @@ def progress_report(dd: DataDir) -> dict:
     Fields are the per-session and total numbers of ``antenna progress``;
     unfinished sessions are only counted."""
     from antenna.progress import progress
+    from antenna.training import training_progress
 
     if checkpoint_log_errors(dd):
         return {"ok": False, "code": "checkpoints_damaged", "text": CODE_TEXT["checkpoints_damaged"]}
-    return {"ok": True, **progress(dd, _all_ids(dd))}
+    return {"ok": True, **progress(dd, _all_ids(dd)), "training": training_progress(dd)}
 
 
 # --------------------------------------------------------------------------

@@ -6,6 +6,20 @@ Bump it with every change you install, add an entry here, and reinstall:
 `antenna --version`. Plans record the version that created them
 (`app_version`); resuming does not depend on it.
 
+## 0.4.0 - 2026-12-11
+
+- Training mode (spec section 24): `antenna train` and a Train button in
+  home. Pick HI or LO, hold for as long as you like, and watch a bar rise
+  and fall with the raw bits (ones minus zeros), with the range luck usually
+  gives at that point. Every sampled bit is saved and counted, whatever ended
+  the hold. After a hold, "Felt right" marks it with an optional note.
+- Progress gains a Training section: per sitting and overall share of bits
+  that went your way, HI and LO separately, and your marked holds (never
+  totalled). Training never mixes with test sessions.
+- `verify-log` also verifies training logs.
+- `session run` and `train` flush the printed URL immediately on a piped
+  stdout.
+
 ## 0.3.1 - 2026-12-11
 
 Fixes from codex spec reviews 12-14 (final: GREEN with minor fixes, applied):

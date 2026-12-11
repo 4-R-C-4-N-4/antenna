@@ -37,11 +37,32 @@ CSP = (
 )
 
 
-def page_bytes() -> bytes:
-    return resources.files("antenna").joinpath("web/index.html").read_bytes()
+def page_bytes(name: str = "index.html") -> bytes:
+    return resources.files("antenna").joinpath(f"web/{name}").read_bytes()
+
+
+TRAINING_MAX_BODY = 4096
 
 
 _END = object()
+
+
+def _training_payload(kind, body: dict) -> tuple[bool, object]:
+    """Training-only controls (section 24.2): validated before anything is queued."""
+    from antenna.training import note_ok
+
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    if kind == "target":
+        t = body.get("target")
+        if set(body) <= {"n", "kind", "input", "seq", "target"} and is_int(t) and t in (0, 1):
+            return True, t
+    elif kind == "mark":
+        hold, note = body.get("hold"), body.get("note")
+        if set(body) <= {"n", "kind", "input", "seq", "hold", "note"} and is_int(hold) and hold >= 0 and note_ok(note):
+            return True, (hold, note)
+    return False, None
 
 
 class _BoundedServer(ThreadingHTTPServer):
@@ -76,9 +97,10 @@ class _BoundedServer(ThreadingHTTPServer):
 class WebFrontEnd:
     """Serves one sitting to one browser tab."""
 
-    def __init__(self, port: int = 0):
+    def __init__(self, port: int = 0, *, training: bool = False):
         self.token = secrets.token_urlsafe(32)
-        self.page = page_bytes()
+        self.training = training
+        self.page = page_bytes("training.html" if training else "index.html")
         self.outbox: queue.Queue = queue.Queue()
         self.connected = threading.Event()
         self.client_lock = threading.Lock()
@@ -263,7 +285,7 @@ class WebFrontEnd:
                     length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
                     return self._send(400)
-                if length < 0 or length > MAX_BODY:
+                if length < 0 or length > (TRAINING_MAX_BODY if fe.training else MAX_BODY):
                     return self._send(413)
                 try:
                     body = json.loads(self.rfile.read(length) or b"{}")
@@ -272,6 +294,7 @@ class WebFrontEnd:
                 if urlsplit(self.path).path != "/input" or not isinstance(body, dict):
                     return self._send(404)
                 n, kind, inp, seq = body.get("n"), body.get("kind"), body.get("input"), body.get("seq")
+                arg = inp
                 valid = (
                     isinstance(n, int)
                     and not isinstance(n, bool)
@@ -279,9 +302,12 @@ class WebFrontEnd:
                     and not isinstance(seq, bool)
                     and (
                         (kind in ("press", "release") and inp in ("key", "pointer"))
-                        or (kind in ("focus_lost", "next", "stop", "alive", "rendered") and inp is None)
+                        or (kind in ("focus_lost", "stop", "alive", "rendered") and inp is None)
+                        or (kind == "next" and inp is None and not fe.training)
                     )
                 )
+                if fe.training and not valid and inp is None and isinstance(n, int) and isinstance(seq, int):
+                    valid, arg = _training_payload(kind, body)
                 if not valid:
                     return self._send(400)
                 with fe.n_lock:
@@ -294,7 +320,7 @@ class WebFrontEnd:
                         fe._ack(seq)
                         fe._post("alive")
                     elif kind != "press" or seq == fe.last_rendered:
-                        fe._post(kind, inp, seq)
+                        fe._post(kind, arg, seq)
                 if not ordered:
                     return self._send(409)
                 return self._send(204)

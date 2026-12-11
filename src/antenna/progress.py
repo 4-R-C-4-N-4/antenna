@@ -193,7 +193,7 @@ def text_lines(data: dict, short_id) -> list[str]:
     rows = data["sessions"]
     out: list[str] = []
     if not rows:
-        out.append("No finished sessions yet. Progress shows up once a session is complete.")
+        out.append("No finished test sessions yet. They show up here once a session is complete.")
     else:
         out.append("Share of bits that went the way you asked, per finished session (luck gives 50%).")
         out.append("")

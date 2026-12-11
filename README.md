@@ -26,7 +26,8 @@ run `uv tool install --force --reinstall --python 3.12 .` (without
 Changes are listed in `CHANGELOG.md`.
 
 ```sh
-antenna plan new --quick               # a short session: 60 holds of 5 s
+antenna train                          # practise with live feedback: pick HI/LO, hold as long as you like
+antenna plan new --quick               # a blind test session: 60 holds of 5 s
 antenna session run <id>               # sit; stop any time and resume with the same command
 antenna list                           # your sessions and the next command for each
 antenna progress                       # how finished sessions went, plus running totals

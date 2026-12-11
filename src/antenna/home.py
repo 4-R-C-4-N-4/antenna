@@ -59,6 +59,8 @@ class HomeServer:
         self.dd = dd
         self.cfg = cfg
         self.clock = clock
+        # Resolved once: /api/state never touches the filesystem (section 24.1).
+        self.data_dir_text = str(dd.root.resolve())
         self.token = secrets.token_urlsafe(32)
         self.page = _home_page_bytes()
         self.worker = OpWorker()
@@ -167,6 +169,36 @@ class HomeServer:
             fe.server.server_close()
             raise
 
+    def _train_preflight(self, _sid=None):
+        """Train (section 24.1): no session id, recovery or checkpoint step.
+        Runs on the worker thread; the training log is created by the runner
+        only after the page attaches."""
+        from antenna.sources import OsEntropySource
+        from antenna.training import TrainingController, TrainingRunner
+
+        if checkpoint_log_errors(self.dd):
+            return "not_eligible", None
+        controller = TrainingController(
+            self.dd,
+            OsEntropySource(),
+            self.clock,
+            bits_per_second=self.cfg.bits_per_second,
+            max_lateness_ms=self.cfg.max_lateness_ms,
+            input_modes=self.cfg.input_modes,
+        )
+        try:
+            fe = WebFrontEnd(port=0, training=True)
+        except OSError:
+            return "bind_failed", None
+        try:
+            runner = TrainingRunner(controller, self.clock, fe.render, liveness_s=LIVENESS_S)
+            fe.attach(runner)
+            fe.start()
+            return "ok", (fe, runner)
+        except Exception:
+            fe.server.server_close()
+            raise
+
     def _dispose_sit(self, reservation, fe=None) -> None:
         """Release ownership even when the listener's close operation fails."""
         try:
@@ -184,11 +216,12 @@ class HomeServer:
                 self._active = None
             self.worker.release(reservation)
 
-    def _start_sit(self, sid: str, reservation) -> tuple[int, dict]:
+    def _start_sit(self, sid: str | None, reservation, *, train: bool = False) -> tuple[int, dict]:
         fe = None
         handed_off = False
         try:
-            code, payload = self.worker.run(reservation, self._sit_preflight, sid)
+            preflight = self._train_preflight if train else self._sit_preflight
+            code, payload = self.worker.run(reservation, preflight, sid)
             if code == "missing":
                 return 404, None
             if code == "complete":
@@ -442,6 +475,10 @@ class HomeServer:
                     if body:
                         return self._send(400)
                     return self._dispatch(lambda: home_core.repair_checkpoints(hs.dd))
+                if path == "/api/train":
+                    if body:
+                        return self._send(400)
+                    return self._op_sit(None, train=True)
                 if path == "/api/quit":
                     if body:
                         return self._send(400)
@@ -529,20 +566,20 @@ class HomeServer:
                     return self._send(400, {"code": "bad_request"})
                 return self._dispatch_sid(sid, home_core.report_one, hs.dd, sid, peek, confirm, hs.clock)
 
-            def _op_sit(self, sid: str) -> None:
+            def _op_sit(self, sid: str | None, train: bool = False) -> None:
                 reservation = hs.worker.reserve("sitting")
                 if reservation is None:
                     busy = hs.worker.busy
                     code = "shutting_down" if busy == "shutting_down" else "busy"
                     return self._send(409, {"code": code})
-                status, result = hs._start_sit(sid, reservation)
+                status, result = hs._start_sit(sid, reservation, train=train)
                 self._send(status, result)
 
         return Handler
 
     def _state(self) -> dict:
         return {
-            "data_dir": str(self.dd.root.resolve()),
+            "data_dir": self.data_dir_text,
             "version": VERSION,
             "busy": self.worker.busy,
         }

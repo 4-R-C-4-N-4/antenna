@@ -70,7 +70,8 @@
   <div id="app" hidden>
     <div class="bar">
       <button id="refresh" type="button">Refresh</button>
-      <button id="new" type="button" class="primary">New plan</button>
+      <button id="train" type="button" class="primary">Train</button>
+      <button id="new" type="button">New plan</button>
       <button id="verify-all" type="button">Verify all</button>
       <button id="progress" type="button">Progress</button>
       <button id="pooled" type="button">Pooled report</button>
@@ -109,6 +110,22 @@
         <tbody id="prog-rows"></tbody>
       </table></div>
       <p id="prog-note" class="small"></p>
+      <div id="train-prog" hidden>
+        <h2>Training</h2>
+        <p class="small">Live feedback; you choose HI or LO and how long to hold. Every sampled bit counts.</p>
+        <p id="train-sum"></p>
+        <div class="scroll"><table>
+          <thead><tr><th>date</th><th>sitting</th><th>holds</th><th>minutes</th><th>bits</th><th>your way</th>
+            <th>luck range</th><th>HI</th><th>LO</th></tr></thead>
+          <tbody id="train-rows"></tbody>
+        </table></div>
+        <div id="train-marks" hidden>
+          <h2>Holds you marked as felt right</h2>
+          <p class="small">Picked after seeing the result, so they say nothing about chance.</p>
+          <ul id="train-mark-list"></ul>
+        </div>
+        <p id="train-note" class="small"></p>
+      </div>
     </section>
     <section id="out" hidden>
       <h2 id="out-title"></h2>
@@ -184,6 +201,7 @@
       $("new").disabled = bannerActive;
       $("pooled").disabled = bannerActive;
       $("progress").disabled = bannerActive;
+      $("train").disabled = bannerActive;
     }
   }
   async function act(fn) {
@@ -244,6 +262,7 @@
     $("new").disabled = bannerActive;
     $("pooled").disabled = bannerActive;
     $("progress").disabled = bannerActive;
+    $("train").disabled = bannerActive;
     if (bannerActive) $("prog").hidden = true;
     const tb = $("rows");
     tb.textContent = "";
@@ -416,8 +435,43 @@
     if (d.unfinished) note.push(`${d.unfinished} unfinished session${d.unfinished === 1 ? "" : "s"} (scored once complete)`);
     if (d.unreadable) note.push(`${d.unreadable} needing attention`);
     $("prog-note").textContent = note.length ? "Not included: " + note.join("; ") + "." : "";
+    renderTraining(d.training);
     if (scroll) $("prog").scrollIntoView({ behavior: "smooth", block: "start" });
   }
+  function renderTraining(t) {
+    const any = t && (t.sittings.length || t.empty.length || t.invalid.length);
+    $("train-prog").hidden = !any;
+    if (!any) return;
+    const tot = t.totals;
+    $("train-sum").textContent = tot && tot.rate !== null
+      ? `${pct(tot.rate, 2)} of ${tot.bits.toLocaleString()} bits went your way over ${tot.sittings} sitting${tot.sittings === 1 ? "" : "s"}`
+        + ` (HI ${pct(tot.hi, 2)}, LO ${pct(tot.lo, 2)}; luck: ${pct(tot.luck[0], 2)}–${pct(tot.luck[1], 2)}, ${where(tot.rate, tot.luck)}).`
+      : "No training bits yet.";
+    const tb = $("train-rows"); tb.textContent = "";
+    for (const r of t.sittings.slice().reverse()) {
+      const tr = document.createElement("tr");
+      cell(tr, r.date); cell(tr, r.id, "id"); cell(tr, String(r.holds)); cell(tr, String(r.minutes));
+      cell(tr, r.bits.toLocaleString()); cell(tr, pct(r.rate));
+      cell(tr, r.luck ? `${pct(r.luck[0])}–${pct(r.luck[1])}` : "n/a"); cell(tr, pct(r.hi));
+      cell(tr, pct(r.lo) + (r.warnings.length ? " (" + r.warnings.join(", ") + ")" : ""));
+      tb.appendChild(tr);
+    }
+    const ul = $("train-mark-list"); ul.textContent = "";
+    for (const m of t.marks) {
+      const li = document.createElement("li");
+      li.textContent = `${m.at.slice(0, 16).replace("T", " ")} · ${m.target} · ${pct(m.share)} of ${m.n}` + (m.note ? ` · “${m.note}”` : "");
+      ul.appendChild(li);
+    }
+    $("train-marks").hidden = !t.marks.length;
+    const notes = t.empty.map((e) => `${e.id}: ${e.warnings.join(", ")}`).concat(t.invalid.map((id) => `${id}: failed verification`));
+    $("train-note").textContent = notes.join("; ");
+  }
+  $("train").addEventListener("click", () => act(async () => {
+    say("Starting training…");
+    const res = await api("POST", "/api/train", {});
+    if (res.status === 200 && res.data.url) { location.assign(res.data.url); return; }
+    say(failure(res), "bad");
+  }));
   $("plan-quick").addEventListener("click", () => {
     const f = $("plan").elements;
     f.hi.value = 25; f.lo.value = 25; f.baseline.value = 10; f.hold_bits.value = 100;

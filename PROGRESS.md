@@ -178,6 +178,19 @@ progress (section 23).
   practice sessions. Verified in Chromium against real and synthetic data.
 - `antenna plan new --quick` and home's Quick button: 60 holds of 5 s.
 
+## Training mode (0.4.0)
+
+Spec section 24 (codex spec reviews 15-17: BLOCKED, BLOCKED, GREEN with minor
+fixes, applied). `antenna train` and home's Train button run a non-blind
+training sitting: free HI/LO choice, free hold length (safety stop at 12,000
+bits), a live bar of the raw tally with a luck band, per-hold result, "Felt
+right" marks with notes. Logs live in `~/.antenna/training/`, one per sitting,
+with their own reader (`verify-log`) and a Training section in Progress.
+Chromium QA: target by key, Space hold and pointer hold with live bar, mark
+with a markup note rendered as text, stop, CLI summary, `verify-log`, CLI and
+home Progress. QA found a page script referencing a missing element; a test
+now checks every element id used by the three pages.
+
 ## Next
 
 1. Practice with quick plans for a week; then decide session size and hold

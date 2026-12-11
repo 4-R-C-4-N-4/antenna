@@ -65,6 +65,9 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list", help="list sessions with status, progress and the next command to run")
     sub.add_parser("progress", help="how finished sessions went, one line each, plus running totals")
+    tr = sub.add_parser("train", help="train with live feedback: pick HI or LO, hold as long as you like")
+    tr.add_argument("--port", type=int, default=0, help="loopback port (default: any free port)")
+    tr.add_argument("--no-browser", action="store_true", help="print the URL instead of opening a browser")
 
     d = sub.add_parser("doctor", help="check the install, the data dir and its lock")
     d.add_argument("--entropy-check", action="store_true", help="informational OS-entropy balance check")
@@ -171,6 +174,8 @@ def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
         return EXIT_USAGE
     if args.cmd == "plan":
         return cmd_plan_new(args, cfg, dd, clock)
+    if args.cmd == "train":
+        return cmd_train(args, cfg, dd, clock)
     if args.cmd == "session":
         return cmd_session_run(args, dd, clock)
     if args.cmd == "analyze":
@@ -292,6 +297,13 @@ def cmd_progress(dd: DataDir) -> int:
     ui_term.info("")
     for line in text_lines(data, lambda sid: _short_id(sid, rows)):
         ui_term.info(line)
+    from antenna.training import text_lines as training_lines, training_progress
+
+    tlines = training_lines(training_progress(dd))
+    if tlines:
+        ui_term.info("")
+        for line in tlines:
+            ui_term.info(line)
     return EXIT_OK
 
 
@@ -523,18 +535,49 @@ def cmd_session_run(args, dd: DataDir, clock) -> int:
     return EXIT_OK
 
 
-def _run_web(args, controller, clock) -> str | None:
+def cmd_train(args, cfg: Config, dd: DataDir, clock) -> int:
+    """A training sitting with live feedback (section 24)."""
+    from antenna.sources import OsEntropySource
+    from antenna.training import TrainingController
+
+    controller = TrainingController(
+        dd,
+        OsEntropySource(),
+        clock,
+        bits_per_second=cfg.bits_per_second,
+        max_lateness_ms=cfg.max_lateness_ms,
+        input_modes=cfg.input_modes,
+    )
+    reason = _run_web(args, controller, clock, training=True)
+    if reason is None:
+        return EXIT_USAGE
+    if reason == "failed" or controller.failed is not None:
+        ui_term.err("the training sitting stopped on an error; holds written before it are kept")
+        return EXIT_VERIFY
+    t = controller.tally
+    share = f"{100 * t.matches / t.bits:.1f}% of {t.bits:,} bits went your way" if t.bits else "no bits recorded"
+    ui_term.info(f"training {controller.tid} saved ({reason}): {controller.holds} holds, {share}")
+    ui_term.info(f"  data: {dd.root.resolve()}")
+    return EXIT_OK
+
+
+def _run_web(args, controller, clock, *, training: bool = False) -> str | None:
     import webbrowser
 
     from antenna.runner import Runner
     from antenna.web import LIVENESS_S, WebFrontEnd
 
     try:
-        fe = WebFrontEnd(port=args.port)
+        fe = WebFrontEnd(port=args.port, training=training)
     except OSError as exc:
         ui_term.err(f"cannot listen on 127.0.0.1:{args.port}: {exc.strerror or exc}")
         return None
-    runner = Runner(controller, clock, fe.render, liveness_s=LIVENESS_S)
+    if training:
+        from antenna.training import TrainingRunner
+
+        runner = TrainingRunner(controller, clock, fe.render, liveness_s=LIVENESS_S)
+    else:
+        runner = Runner(controller, clock, fe.render, liveness_s=LIVENESS_S)
     fe.attach(runner)
     fe.start()
     try:
@@ -547,6 +590,7 @@ def _run_web(args, controller, clock) -> str | None:
         else:
             ui_term.info(f"open this in a browser on this machine:\n  {fe.url}")
             ui_term.info(f"over SSH: ssh -L {fe.port}:127.0.0.1:{fe.port} <host>, then open the same URL locally")
+        sys.stdout.flush()  # a piped stdout must show the URL now, not at exit
         try:
             connected = fe.connected.wait(60.0)
         except KeyboardInterrupt:
@@ -694,6 +738,17 @@ def cmd_verify(ids: list[str], dd: DataDir) -> int:
     for o in dd.orphan_vaults():
         if o not in checkpointed:
             ui_term.info(f"warning: orphan vault {o} (plan never published); never analysed")
+    if not explicit:
+        from antenna.training import read_training, training_ids
+
+        for tid in training_ids(dd):
+            log = read_training(dd, tid)
+            if not log.valid:
+                failed = True
+                ui_term.info(f"training {tid}: FAIL")
+                ui_term.info(f"  {log.error}")
+            else:
+                ui_term.info(f"training {tid}: ok" + (f" ({', '.join(log.warnings)})" if log.warnings else ""))
     return EXIT_VERIFY if failed else EXIT_OK
 
 

@@ -81,7 +81,7 @@ def test_progress_cli_lines_are_plain_and_read_only(dd, clock, capsys):
 def test_progress_with_no_sessions_and_no_directory(tmp_path, capsys):
     where = tmp_path / "none"
     assert cli.main(["--data-dir", str(where), "progress"]) == 0
-    assert "No finished sessions yet" in capsys.readouterr().out
+    assert "No finished test sessions yet" in capsys.readouterr().out
     assert not where.exists()
 
 
@@ -182,7 +182,7 @@ def test_finished_session_without_target_bits_still_shows(dd, clock, capsys):
     assert data["totals"]["measured"]["rate"] is None
     assert cli.main(["--data-dir", str(dd.root), "progress"]) == 0
     out = capsys.readouterr().out
-    assert "No finished sessions" not in out and "no completed HI or LO holds" in out
+    assert "No finished test sessions" not in out and "no completed HI or LO holds" in out
 
 
 def test_running_order_follows_completion_time(dd, clock):
