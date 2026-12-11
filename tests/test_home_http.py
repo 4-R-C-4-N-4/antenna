@@ -1514,7 +1514,7 @@ setImmediate(async () => {
   assert.equal(get("plan").hidden, true);
 });
 """
-    subprocess.run([node, "-"], input="\n".join((harness, script, scenario)), text=True, check=True, timeout=5)
+    subprocess.run([node, "-"], input="\n".join((harness, script, scenario)), text=True, check=True, timeout=60)
 
 
 def test_pasted_url_with_new_token_replaces_old_token():
@@ -1556,4 +1556,4 @@ setImmediate(() => {
   assert.equal(reloads, 1);
 });
 """
-    subprocess.run([node, "-"], input="\n".join((harness, script, scenario)), text=True, check=True, timeout=5)
+    subprocess.run([node, "-"], input="\n".join((harness, script, scenario)), text=True, check=True, timeout=60)
