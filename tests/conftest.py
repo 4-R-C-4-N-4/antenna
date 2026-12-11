@@ -27,6 +27,12 @@ else:
     REALTIME_RATE, REALTIME_LATENESS_MS = 20, 40
 
 
+@pytest.fixture(autouse=True)
+def _isolated_default_data_dir(tmp_path_factory, monkeypatch):
+    """No test may fall back to the real ~/.antenna."""
+    monkeypatch.setenv("ANTENNA_DATA_DIR", str(tmp_path_factory.mktemp("default-data")))
+
+
 @pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()

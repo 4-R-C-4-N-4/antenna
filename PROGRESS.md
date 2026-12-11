@@ -16,14 +16,14 @@ Phase 0 acceptance (spec section 18):
 - [x] A plan made by the Tk-era CLI verifies with its original config;
   resuming acquisition is refused with instructions to create a new plan.
 - [x] 100 completed holds logged across real sessions: session
-  20261211-145334-fe94 in `./data` (50 HI, 50 LO, 20 baseline, 200-bit holds,
+  20261211-145334-fe94, now in `~/.antenna` (50 HI, 50 LO, 20 baseline, 200-bit holds,
   2026-12-11, 20 minutes of actual holding inside one 3h46m sitting with breaks).
   Result: 50.2% of 20,000 target bits matched (permutation p = 0.62),
   consistent with chance. Minimum detectable lean is about 1 point.
 - [x] Chains and checkpoints verify on that real data (`verify-log` ok).
 - [ ] Aborts recorded and excluded in real use: that session had no aborts.
-- [ ] Channel file written from real sessions: `calibrate --until 2026-12-12`
-  succeeds on a scratch copy; not yet run in the real data directory.
+- [x] Channel file written from real sessions: `calibrate --until 2026-12-12`
+  wrote `~/.antenna/channel/channel-2f9c9e9368e1.json` (q = 0.5017, strength none).
 - [x] Tests run on Linux, Windows and macOS in CI (`.github/workflows/tests.yml`). The
   real-clock tests use 5 bit/s with 190 ms tolerance on macOS, because hosted
   macOS runners oversleep a 50 ms timer by about 50 ms.
@@ -160,24 +160,27 @@ from the main site's games section.
 HI vs LO permutation test, `crypto.getRandomValues`). It is not part of the
 experiment and none of its holds count as data.
 
+## Practice space (0.3.0)
+
+The project is used as a practice space for tracing one's own capacity;
+spec v12 reorders the roadmap around that (section 18) and adds practice
+progress (section 23).
+
+- Data lives in `~/.antenna`. The finished session fe94 moved there
+  (checksums verified, `verify-log` ok). The two unfinished Phase 0
+  acceptance plans (14b3, ccc5) were dropped at the user's request; a copy is
+  in `~/.antenna/archive/phase0-acceptance-dropped-2026-12-11.tar.gz`.
+- `antenna progress` and home's Progress panel: share of bits that went the
+  way asked per finished session, luck range, running totals for measured and
+  practice sessions. Verified in Chromium against real and synthetic data.
+- `antenna plan new --quick` and home's Quick button: 60 holds of 5 s.
+
 ## Next
 
-Phase 0 software is implemented; experimental acceptance is still open.
-Use a dedicated data directory for two fixed 60-slot plans (25 HI, 25 LO,
-10 baseline each), with no feedback and default-length holds. Run the
-plans across as many sittings as needed. Keep aborted attempts; if the
-two plans yield fewer than 100 completed holds, preregister another plan
-before collecting any additional holds. Don't peek during collection.
-
-Once the plans close, run `verify-log` and `analyze` against that same
-directory, check abort counts and their exclusion, then run `calibrate
---until YYYY-MM-DD` with a UTC date strictly after the completed sessions.
-Do not substitute synthetic or browser smoke-test holds for this batch.
-Record whether hold length and input feel sustainable and complete the
-manual checks on the machines used.
-
-Proceed in §18 order: Phase 1 calibration (mental modes, sham feedback,
-held-out fits, shrinkage, CSV export); Phase 2 codebook speller; Phase 3
-LLM-prior speller; Phase 4 holistic comparison. Each phase needs a green
-spec review before implementation and its own acceptance evidence before
-advancing. No later-phase code has been started.
+1. Codex review of spec v12 (sections 18, 21.1, 23) against the code.
+2. Practice with quick plans for a week; then decide session size and hold
+   length from how it felt (spec section 20, item 1).
+3. Phase 2 items (named mental approaches with per-approach progress, CSV
+   export) each get a spec section and a green review before code.
+4. Open Phase 0 item: an abort recorded and excluded in real use happens
+   naturally the first time a hold is released early.

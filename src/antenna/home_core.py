@@ -393,6 +393,18 @@ def report_pooled(dd: DataDir, clock: Clock) -> dict:
     return {"ok": True, "lines": lines, "ineligible": ineligible}
 
 
+def progress_report(dd: DataDir) -> dict:
+    """Practice progress over complete sessions (section 23). Never peeks.
+
+    Fields are the per-session and total numbers of ``antenna progress``;
+    unfinished sessions are only counted."""
+    from antenna.progress import progress
+
+    if checkpoint_log_errors(dd):
+        return {"ok": False, "code": "checkpoints_damaged", "text": CODE_TEXT["checkpoints_damaged"]}
+    return {"ok": True, **progress(dd, _all_ids(dd))}
+
+
 # --------------------------------------------------------------------------
 # Plans (section 22.5 "Plans" paragraph)
 # --------------------------------------------------------------------------

@@ -26,8 +26,11 @@ run `uv tool install --force --reinstall --python 3.12 .` (without
 Changes are listed in `CHANGELOG.md`.
 
 ```sh
-antenna list                           # sessions here, their progress and the next command
-antenna home                           # the same in a browser page: plan, sit, verify, report
+antenna plan new --quick               # a short session: 60 holds of 5 s
+antenna session run <id>               # sit; stop any time and resume with the same command
+antenna list                           # your sessions and the next command for each
+antenna progress                       # how finished sessions went, plus running totals
+antenna home                           # all of this in a browser page
 antenna doctor                         # Python, packaged page, loopback, data dir, lock
 antenna plan new                       # 50 HI + 50 LO + 20 baseline slots, feedback none
 antenna session run <session-id>       # one sitting in your browser; resume with the same command
@@ -55,10 +58,10 @@ create a new plan instead of resuming an unfinished Tk-era sitting.
 Session IDs can be shortened to their last four characters
 (`antenna session run 14b3`) when that is unique.
 
-Data lives in `./data` relative to where you run the command. Pick one
-directory and keep using it: pass `--data-dir PATH`, or set
-`ANTENNA_DATA_DIR=PATH` in your shell profile. If `antenna list` finds
-nothing, it points at nearby directories that do hold sessions. Inside: public logs in
+Data lives in `~/.antenna` (`--data-dir PATH` or `ANTENNA_DATA_DIR=PATH`
+for somewhere else; an optional `config.toml` can sit there too). If
+`antenna list` finds nothing, it points at nearby directories that do hold
+sessions. Inside: public logs in
 `sessions/`, the sealed assignments and scores in `vault/`, and
 `checkpoints.jsonl`. Everything is append-only and hash-chained.
 

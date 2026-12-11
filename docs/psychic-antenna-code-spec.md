@@ -1,6 +1,6 @@
 # Psychic antenna: code specification
 
-Status: draft v11 (section 22 adds the session home page, codex review 11 GREEN with minor fixes, applied; v10 replaced Tk with web and terminal front ends; earlier:
+Status: draft v12 (section 18 reorders the roadmap around practice; section 23 adds practice progress; section 21.1 moves the default data directory to `~/.antenna`). v11: section 22 adds the session home page, codex review 11 GREEN with minor fixes, applied; v10 replaced Tk with web and terminal front ends; earlier:
 six spec reviews, review 6 verdict GREEN, see `docs/reviews/`), ready to implement Phase 0
 Goals: [`GOALS.md`](../GOALS.md) (why, hypotheses, success criteria)
 Background: *Psychic Antenna Survey and Architecture*
@@ -27,6 +27,10 @@ Two uses share one primitive, the **hold**:
   question that splits its belief over messages into two halves; the user
   wills the half containing their message; the decoder, which never sees
   that declaration, updates from the bits and asks again.
+
+The primary use today is **practice**: a person sits measurement
+sessions over time and follows their own results (section 23). The
+speller is a later, optional track (section 18).
 
 Every speller hold is also a labelled measurement trial. The design goal
 is that a null result stays visible: with no signal the speller's belief
@@ -596,16 +600,22 @@ detectable lean of about `1.401 / √20000 ≈ 0.0099`.
 
 ## 18. Build phases and acceptance criteria
 
+Antenna is first a **practice space**: one person sits sessions over
+weeks to trace their own capacity. The measurement stays scientific
+(sealed assignments, fixed plans, append-only logs, outcomes only for
+finished sessions, honest chance ranges), but the roadmap is ordered by
+what helps practice, not by research questions.
+
 | Phase | Build | Done when |
 | ---: | --- | --- |
-| 0 | Section 21: measurement sessions, OS entropy, web and terminal hold front ends, installable tool, vault + chained logs + checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`, `verify-log`, `recover` | Section 21 tests green; 100 completed holds logged across sessions; chains and checkpoints verify; aborts recorded and excluded; channel file written |
-| 1 | Calibration: mental modes, sham feedback, held-out fits, shrinkage, CSV export | Mode-comparison and held-out q report from real sessions |
-| 2 | Codebook speller with assigned targets; blindness, exact-null and positive-control tests | Target-rank report vs exact null from real sessions |
-| 3 | LLM-prior speller; narrator with template fallback | Per-character gain over the LLM prior; audited prompt/prior/completion log |
-| 4 | Holistic channel; explicit-vs-holistic comparison; feature proposer with freeze | Pre-registered channel comparison and one frozen held-out feature evaluation |
+| 0 | Section 21 and 22: measurement sessions, OS entropy, web and terminal hold front ends, installable tool, vault + chained logs + checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`, `verify-log`, `recover`, `home` | Section 21/22 tests green; 100 completed holds logged; chains and checkpoints verify; aborts recorded and excluded; channel file written |
+| 1 | Practice space: one data home (`~/.antenna`), `list`, short ids, quick plans, practice progress (section 23) in CLI and home, `delayed`-feedback plans totalled apart from measured ones | Section 23 tests green; a week of real sessions readable in Progress; the user reports a session size and hold length they can sustain |
+| 2 | Practice depth, each item specified before it is built: named mental approaches per plan with progress per approach; session length presets chosen from real use; export of finished sessions (CSV) | Per item: spec review green, tests green, used in real sessions |
+| later | Research tracks, optional and each with its own spec review: calibration studies (sham feedback, held-out fits, shrinkage), codebook speller, LLM-prior speller, holistic channel and feature proposer (sections 9-12) | As written in those sections |
 
-Each phase ships only when its tests pass on all three platforms. If the
-first hundred holds are tedious, fix hold length and UI before climbing.
+Each phase ships only when its tests pass on all three platforms. If
+sessions are tiring, fix hold length, session size and UI before adding
+features.
 
 ## 19. Risks and failure modes
 
@@ -635,7 +645,8 @@ first hundred holds are tedious, fix hold length and UI before climbing.
 
 ## 20. Open decisions
 
-1. Hold length: 200 bits / 10 s vs shorter holds for spelling.
+1. Hold length: 200 bits / 10 s vs shorter holds. A 120-slot plan of
+   10 s holds proved tiring in real use; `--quick` offers 60 holds of 5 s.
 2. Prior strength `Beta(100, 100)`, and shrinkage across keys (Phase 1).
 3. Point q̂ vs integrating over the Beta posterior in speller updates.
 4. Codebook contents and size; separated codes for holistic patterns.
@@ -682,13 +693,20 @@ first hundred holds are tedious, fix hold length and UI before climbing.
   directory. When the directory holds no sessions, it names nearby
   directories (the data dir, the working directory and `./data`, two
   levels down) that do.
+- `antenna progress`: practice progress over finished sessions (section
+  23). Read-only; never creates a data directory.
+- `antenna plan new --quick`: 25 HI + 25 LO + 10 baseline slots of 100
+  bits (5 s at the default rate). Explicit flags still override.
 - `antenna` with no arguments prints help with the typical workflow and
   exits 2. `antenna --version` (`-V`) prints the version and the install
   location; `doctor` prints the same first. The version has one source,
   `antenna.__version__`, which plans record as `app_version`.
 
 `--data-dir PATH` is accepted by every command (default
-`$ANTENNA_DATA_DIR`, else `./data`). A session id argument may be the full
+`$ANTENNA_DATA_DIR`, else `~/.antenna`, the user's home directory on every
+platform). `--config PATH` defaults to `./config.toml` when that file
+exists, else `config.toml` in the data directory; a missing config file
+means built-in defaults. A session id argument may be the full
 id or any ending (or beginning) that matches exactly one listed session;
 otherwise the command exits 2 naming the matches or pointing at
 `antenna list`.
@@ -1307,6 +1325,7 @@ random per process).
 | --- | --- | --- |
 | `GET /api/state` | none | data dir, version, `busy`: `null`, `"operation"`, `"sitting"` or `"shutting_down"` |
 | `GET /api/sessions` | none | global banner and the list (section 22.4) |
+| `GET /api/progress` | none | practice progress (section 23); 409 `checkpoints_damaged` while the banner is active |
 | `POST /api/plans` | optional `hi`, `lo`, `baseline`, `hold_bits`, `rate`, `max_lateness_ms` (integers), `feedback` (`"none"` or `"delayed"`) | `plan new`; returns the id |
 | `POST /api/sessions/<id>/sit` | `{}` | section 22.6; returns `{url}` |
 | `POST /api/sessions/<id>/report` | `{peek: bool, confirm?: string}` | report text |
@@ -1429,6 +1448,46 @@ The `--ui term` sitting is not offered from home.
 - **Real browser:** one smoke run that lists sessions, creates a plan,
   sits two slots, returns to the list in the same tab, and reopens home
   in a new tab from the printed URL.
+
+## 23. Practice progress
+
+Antenna is used as a practice space: a person sits sessions over weeks
+and wants to see how they go. Progress is a read-only view over
+**finished sessions only**, under the same rule as `analyze` without
+`--peek`: a session contributes outcomes only when it is complete and
+verifies cleanly (no errors, no pending recovery). Unfinished sessions are
+counted and never scored, so viewing progress never peeks and never
+writes. While the checkpoint log is damaged, progress is refused (CLI
+exit 3; home 409 `checkpoints_damaged`).
+
+Per finished session:
+
+- date (UTC date of `session_end`), id, completed target holds, hold
+  length in seconds, aborts, minutes of holding;
+- **your way**: matches / target bits, where a match is a one on a HI
+  hold and a zero on a LO hold (baseline holds are excluded);
+- **luck range**: `0.5 ± 1.96·sqrt(0.25 / bits)`, the range chance alone
+  usually gives for that many bits;
+- **kind**: `measured` for `feedback none`, `practice` for `feedback
+  delayed`; notes `peeked` and `repaired` when the analysis label would be
+  exploratory for those reasons;
+- the running total of its kind up to and including that session.
+
+Totals are reported separately for `measured` and `practice`, each with
+its own luck range and a plain verdict: within, above or below the luck
+range. Wording follows the demo: lead with the share of bits that went
+the way the cue asked; no hypothesis tests or p-values in this view.
+`analyze` remains the place for the primary permutation test.
+
+Home shows the same data under **Progress**: a summary line, a chart
+(one dot per session with its luck range as a bar, a running-total line
+per kind) and the table. All values are rendered as text or SVG
+attributes, never HTML.
+
+Tests: only complete sessions are scored and unfinished ones are
+counted; the view writes nothing (no peek); matches and bits equal the
+vault scores; running totals; kinds totalled separately; refusal on a
+damaged checkpoint log over CLI and HTTP; token required.
 
 ## Appendix A. Deferred designs
 

@@ -6,6 +6,16 @@ Bump it with every change you install, add an entry here, and reinstall:
 `antenna --version`. Plans record the version that created them
 (`app_version`); resuming does not depend on it.
 
+## 0.3.0 - 2026-12-11
+
+- Data now lives in `~/.antenna` by default (still `--data-dir` /
+  `ANTENNA_DATA_DIR`); `config.toml` is read from there when `./config.toml`
+  is absent.
+- `antenna progress` and a Progress panel in `antenna home`: per finished
+  session, the share of bits that went your way against the luck range, with
+  running totals for measured and practice (delayed feedback) sessions.
+- `antenna plan new --quick` and a Quick button in home: 60 holds of 5 s.
+
 ## 0.2.0 - 2026-12-11
 
 - `antenna home`: browser page to list, plan, sit, verify, repair and report

@@ -15,39 +15,50 @@ from antenna.store import DataDir, LockBusy, StoreError, chain_errors, read_log
 
 EXIT_OK, EXIT_USAGE, EXIT_VERIFY, EXIT_LLM = 0, 2, 3, 4
 DATA_DIR_ENV = "ANTENNA_DATA_DIR"
+QUICK_PLAN = {"target_hi": 25, "target_lo": 25, "baseline": 10, "hold_bits": 100}
 
 WORKFLOW = f"""\
 typical use:
-  antenna list                    sessions in the data directory, with next steps
-  antenna plan new                create a session (prints its id)
-  antenna session run ID          sit: hold through the next slots (stop any time, resume later)
-  antenna analyze                 reports (outcomes only for complete sessions)
-  antenna home                    the same, as a page in your browser
+  antenna plan new --quick        create a short session: 60 holds of 5 s (prints its id)
+  antenna session run ID          sit: hold through the slots (stop any time, resume later)
+  antenna list                    your sessions, with the next command for each
+  antenna progress                how finished sessions went, and the running total
+  antenna home                    all of this as a page in your browser
   antenna --version               version and install location
 
 Session IDs can be shortened to any unique ending, e.g. `antenna session run 14b3`.
-Every command works on one data directory: --data-dir PATH, or set
-{DATA_DIR_ENV}=PATH once in your shell profile.
+Data lives in ~/.antenna. Use --data-dir PATH or {DATA_DIR_ENV}=PATH for another place.
 """
+
+
+def default_data_dir() -> str:
+    return os.environ.get(DATA_DIR_ENV) or str(Path.home() / ".antenna")
+
+
+def default_config(data_dir: str) -> Path:
+    """./config.toml when present, else config.toml in the data directory."""
+    local = Path("config.toml")
+    return local if local.exists() else Path(data_dir) / "config.toml"
 
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="antenna",
-        description="Psychic antenna, Phase 0 measurement",
+        description="Psychic antenna: practise holding intention over a live random bit stream",
         epilog=WORKFLOW,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument(
         "--data-dir",
-        default=os.environ.get(DATA_DIR_ENV) or "data",
-        help=f"data directory (default: ${DATA_DIR_ENV}, else ./data)",
+        default=None,
+        help=f"data directory (default: ${DATA_DIR_ENV}, else ~/.antenna)",
     )
-    p.add_argument("--config", default="config.toml", help="config file (default ./config.toml)")
+    p.add_argument("--config", default=None, help="config file (default: ./config.toml if present, else DATA_DIR/config.toml)")
     p.add_argument("-V", "--version", action="version", version=version_text())
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("list", help="list sessions with status, progress and the next command to run")
+    sub.add_parser("progress", help="how finished sessions went, one line each, plus running totals")
 
     d = sub.add_parser("doctor", help="check the install, the data dir and its lock")
     d.add_argument("--entropy-check", action="store_true", help="informational OS-entropy balance check")
@@ -55,6 +66,7 @@ def _parser() -> argparse.ArgumentParser:
     plan = sub.add_parser("plan", help="create a pre-registered session: plan new")
     plan_sub = plan.add_subparsers(dest="plan_cmd", required=True)
     pn = plan_sub.add_parser("new", help="create a pre-registered session")
+    pn.add_argument("--quick", action="store_true", help="25 HI + 25 LO + 10 baseline holds of 100 bits (5 s at 20/s); other flags still apply")
     pn.add_argument("--hi", type=int)
     pn.add_argument("--lo", type=int)
     pn.add_argument("--baseline", type=int)
@@ -98,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
         _parser().print_help()
         return EXIT_USAGE
     args = _parser().parse_args(argv)
+    if args.data_dir is None:
+        args.data_dir = default_data_dir()
+    if args.config is None:
+        args.config = str(default_config(args.data_dir))
     try:
         cfg = load_config(Path(args.config))
     except ConfigError as exc:
@@ -107,10 +123,10 @@ def main(argv: list[str] | None = None) -> int:
     clock = SystemClock()
     if args.cmd == "doctor":
         return cmd_doctor(dd, args.entropy_check)
-    if args.cmd == "list" and not dd.root.exists():
-        # Listing never creates a data directory as a side effect.
+    if args.cmd in ("list", "progress") and not dd.root.exists():
+        # Reading never creates a data directory as a side effect.
         try:
-            return cmd_list(dd)
+            return cmd_list(dd) if args.cmd == "list" else cmd_progress(dd)
         except OSError as exc:
             ui_term.err(f"I/O error: {exc.strerror or exc}")
             return EXIT_VERIFY
@@ -135,6 +151,8 @@ def main(argv: list[str] | None = None) -> int:
 def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
     if args.cmd == "list":
         return cmd_list(dd)
+    if args.cmd == "progress":
+        return cmd_progress(dd)
     try:
         if getattr(args, "session_id", None):
             args.session_id = resolve_session_id(dd, args.session_id)
@@ -226,7 +244,7 @@ def cmd_list(dd: DataDir) -> int:
                 ui_term.info(f"  {path}  ({count} session{'s' if count != 1 else ''})")
             ui_term.info(f"use one with --data-dir PATH, or export {DATA_DIR_ENV}=PATH")
         else:
-            ui_term.info("create one with: antenna plan new")
+            ui_term.info("create one with: antenna plan new --quick")
         return EXIT_OK
     ui_term.info("")
     table = [("ID", "STATUS", "HOLDS", "PLANNED", "NEXT")]
@@ -244,6 +262,23 @@ def cmd_list(dd: DataDir) -> int:
     widths = [max(len(row[i]) for row in table) for i in range(4)]
     for row in table:
         ui_term.info("  ".join(c.ljust(w) for c, w in zip(row, widths)) + "  " + row[4])
+    return EXIT_OK
+
+
+def cmd_progress(dd: DataDir) -> int:
+    """Practice progress over finished sessions (section 23). Read-only."""
+    from antenna.home_core import _all_ids
+    from antenna.progress import progress, text_lines
+
+    ui_term.info(f"data: {dd.root.resolve()}")
+    if _checkpoints_damaged(dd):
+        return EXIT_VERIFY
+    ids = _all_ids(dd)
+    data = progress(dd, ids)
+    rows = [{"id": sid} for sid in ids]
+    ui_term.info("")
+    for line in text_lines(data, lambda sid: _short_id(sid, rows)):
+        ui_term.info(line)
     return EXIT_OK
 
 
@@ -337,6 +372,9 @@ def _term_support() -> str:
 def cmd_plan_new(args, cfg: Config, dd: DataDir, clock) -> int:
     from antenna.protocol import SessionIdCollision, new_session
 
+    if args.quick:
+        for attr, val in QUICK_PLAN.items():
+            setattr(cfg, attr, val)
     for attr, val in (
         ("target_hi", args.hi),
         ("target_lo", args.lo),

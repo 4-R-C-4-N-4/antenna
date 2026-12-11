@@ -356,6 +356,8 @@ class HomeServer:
                     return self._send(200, state)
                 if path == "/api/sessions":
                     return self._dispatch(self._op_sessions)
+                if path == "/api/progress":
+                    return self._dispatch(lambda: home_core.progress_report(hs.dd))
                 return self._send(404)
 
             def _send_page(self):

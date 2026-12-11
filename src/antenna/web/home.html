@@ -53,6 +53,9 @@
   dialog::backdrop { background:rgba(0,0,0,0.6); }
   dialog p { margin:0 0 0.8rem; }
   dialog input { width:100%; font-family:ui-monospace, monospace; }
+  #prog-sum { color:var(--word); font-size:1.05rem; }
+  #prog-chart svg { width:100%; height:auto; max-height:16rem; background:var(--panel); border-radius:0.25rem; }
+  .m-key { color:#8fd3ff; } .p-key { color:#c6a8ff; }
 </style>
 </head>
 <body>
@@ -69,6 +72,7 @@
       <button id="refresh" type="button">Refresh</button>
       <button id="new" type="button" class="primary">New plan</button>
       <button id="verify-all" type="button">Verify all</button>
+      <button id="progress" type="button">Progress</button>
       <button id="pooled" type="button">Pooled report</button>
       <button id="repair-ck" type="button" hidden>Repair checkpoint log</button>
     </div>
@@ -80,7 +84,8 @@
       <label>bits / second<input name="rate" type="number" min="1" max="500" placeholder="config"></label>
       <label>max lateness ms<input name="max_lateness_ms" type="number" min="1" placeholder="config"></label>
       <label>feedback<select name="feedback"><option value="">config</option><option>none</option><option>delayed</option></select></label>
-      <div class="bar wide"><button type="submit" class="primary">Create plan</button><button type="button" id="plan-cancel">Cancel</button></div>
+      <div class="bar wide"><button type="button" id="plan-quick">Quick: 60 holds of 5 s</button>
+        <button type="submit" class="primary">Create plan</button><button type="button" id="plan-cancel">Cancel</button></div>
       <p class="small wide">Empty fields use the config file's values. A plan is fixed once created: its slot
         order is sealed in the vault.</p>
     </form>
@@ -90,6 +95,20 @@
       <tbody id="rows"></tbody>
     </table></div>
     <p id="empty" class="small" hidden>No sessions yet. Create a plan to start.</p>
+    <section id="prog" hidden>
+      <h2>Progress</h2>
+      <p id="prog-sum"></p>
+      <div id="prog-chart"></div>
+      <p class="small">Each dot is a finished session: the share of bits that went the way you asked. The grey bar is
+        the range luck alone usually gives for that many bits; the line is your running total
+        (<span class="m-key">measured</span>, <span class="p-key">practice</span>).</p>
+      <div class="scroll"><table>
+        <thead><tr><th>date</th><th>session</th><th>kind</th><th>holds</th><th>your way</th><th>luck range</th>
+          <th>minutes holding</th></tr></thead>
+        <tbody id="prog-rows"></tbody>
+      </table></div>
+      <p id="prog-note" class="small"></p>
+    </section>
     <section id="out" hidden>
       <h2 id="out-title"></h2>
       <pre id="out-text"></pre>
@@ -163,6 +182,7 @@
     if (!b) {                      // restore the persistent banner-driven disables
       $("new").disabled = bannerActive;
       $("pooled").disabled = bannerActive;
+      $("progress").disabled = bannerActive;
     }
   }
   async function act(fn) {
@@ -222,6 +242,8 @@
     if (bannerActive) $("plan").hidden = true;
     $("new").disabled = bannerActive;
     $("pooled").disabled = bannerActive;
+    $("progress").disabled = bannerActive;
+    if (bannerActive) $("prog").hidden = true;
     const tb = $("rows");
     tb.textContent = "";
     $("empty").hidden = data.rows.length > 0;
@@ -316,6 +338,79 @@
       say(""); show("Pooled report", ["No complete sessions to report on yet.", ...skipped]);
     } else say(failure(res), "bad");
   }));
+  const pct = (x, d) => (100 * x).toFixed(d === undefined ? 1 : d) + "%";
+  const SVGNS = "http://www.w3.org/2000/svg";
+  function svgEl(parent, tag, attrs) {
+    const e = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+    parent.appendChild(e); return e;
+  }
+  function drawProgress(rows) {
+    const box = $("prog-chart"); box.textContent = "";
+    if (!rows.length) return;
+    const W = 640, H = 200, padL = 44, padR = 12, padT = 10, padB = 22;
+    let span = 0.03;
+    for (const r of rows) span = Math.max(span, Math.abs(r.rate - 0.5) + 0.005, r.luck[1] - 0.5 + 0.005);
+    const y = (v) => padT + (H - padT - padB) * (0.5 + span - v) / (2 * span);
+    const x = (i) => rows.length === 1 ? (W + padL - padR) / 2 : padL + (W - padL - padR) * i / (rows.length - 1);
+    const svg = svgEl(box, "svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "progress chart" });
+    for (const v of [0.5 - span, 0.5, 0.5 + span]) {
+      svgEl(svg, "line", { x1: padL, x2: W - padR, y1: y(v), y2: y(v), stroke: v === 0.5 ? "#585860" : "#26262b" });
+      const t = svgEl(svg, "text", { x: padL - 6, y: y(v) + 4, fill: "#7d7d87", "font-size": 11, "text-anchor": "end" });
+      t.textContent = pct(v, 0);
+    }
+    const colour = { measured: "#8fd3ff", practice: "#c6a8ff" };
+    for (const kind of ["measured", "practice"]) {
+      const pts = rows.map((r, i) => [i, r]).filter(([, r]) => r.kind === kind).map(([i, r]) => `${x(i)},${y(r.running_rate)}`);
+      if (pts.length > 1) svgEl(svg, "polyline", { points: pts.join(" "), fill: "none", stroke: colour[kind], "stroke-width": 1.5, opacity: 0.6 });
+    }
+    rows.forEach((r, i) => {
+      svgEl(svg, "line", { x1: x(i), x2: x(i), y1: y(r.luck[1]), y2: y(r.luck[0]), stroke: "#3a3a42", "stroke-width": 6, "stroke-linecap": "round" });
+      const c = svgEl(svg, "circle", { cx: x(i), cy: y(r.rate), r: 4.5, fill: colour[r.kind] });
+      const tip = svgEl(c, "title", {}); tip.textContent = `${r.date}: ${pct(r.rate)} of ${r.bits} bits`;
+    });
+    const first = svgEl(svg, "text", { x: padL, y: H - 6, fill: "#7d7d87", "font-size": 11 }); first.textContent = rows[0].date;
+    if (rows.length > 1) {
+      const last = svgEl(svg, "text", { x: W - padR, y: H - 6, fill: "#7d7d87", "font-size": 11, "text-anchor": "end" });
+      last.textContent = rows[rows.length - 1].date;
+    }
+  }
+  function where(rate, luck) {
+    return rate > luck[1] ? "above the luck range" : rate < luck[0] ? "below the luck range" : "within the luck range";
+  }
+  $("progress").addEventListener("click", () => act(async () => {
+    const res = await api("GET", "/api/progress");
+    if (!(res.status === 200 && res.data.ok)) { say(failure(res), "bad"); return; }
+    say("");
+    const d = res.data, rows = d.sessions;
+    $("prog").hidden = false;
+    const parts = [];
+    for (const kind of ["measured", "practice"]) {
+      const t = d.totals[kind];
+      if (t) parts.push(`${kind[0].toUpperCase() + kind.slice(1)}: ${pct(t.rate, 2)} of ${t.bits.toLocaleString()} bits went your way `
+        + `over ${t.sessions} session${t.sessions === 1 ? "" : "s"} (luck: ${pct(t.luck[0], 2)}–${pct(t.luck[1], 2)}, ${where(t.rate, t.luck)}).`);
+    }
+    $("prog-sum").textContent = rows.length ? parts.join(" ") : "No finished sessions yet. Progress shows up once a session is complete.";
+    drawProgress(rows);
+    const tb = $("prog-rows"); tb.textContent = "";
+    for (const r of rows.slice().reverse()) {
+      const tr = document.createElement("tr");
+      cell(tr, r.date); cell(tr, r.id, "id");
+      cell(tr, r.kind + (r.notes.length ? " (" + r.notes.join(", ") + ")" : ""));
+      cell(tr, `${r.holds} × ${r.hold_seconds} s`); cell(tr, pct(r.rate));
+      cell(tr, `${pct(r.luck[0])}–${pct(r.luck[1])}`); cell(tr, String(r.minutes));
+      tb.appendChild(tr);
+    }
+    const note = [];
+    if (d.unfinished) note.push(`${d.unfinished} unfinished session${d.unfinished === 1 ? "" : "s"} (scored once complete)`);
+    if (d.unreadable) note.push(`${d.unreadable} needing attention`);
+    $("prog-note").textContent = note.length ? "Not included: " + note.join("; ") + "." : "";
+    $("prog").scrollIntoView({ behavior: "smooth", block: "start" });
+  }));
+  $("plan-quick").addEventListener("click", () => {
+    const f = $("plan").elements;
+    f.hi.value = 25; f.lo.value = 25; f.baseline.value = 10; f.hold_bits.value = 100;
+  });
   $("repair-ck").addEventListener("click", () => act(async () => {
     if (!confirm("Repair the checkpoint log?")) return;
     const res = await api("POST", "/api/repair-checkpoints", {});

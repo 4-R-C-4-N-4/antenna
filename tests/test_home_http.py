@@ -807,7 +807,8 @@ def test_home_page_is_self_contained_and_never_injects_html():
 
     html = _home_page_bytes().decode()
     assert not re.search(r"(src|href)\s*=", html)
-    assert not re.search(r"https?://", html)  # no external requests
+    # The SVG namespace identifier is a name, not a request.
+    assert not re.search(r"https?://", html.replace('"http://www.w3.org/2000/svg"', ""))  # no external requests
     assert "innerHTML" not in html and "insertAdjacentHTML" not in html  # server text is rendered as text only
     assert "X-Antenna-Token" in html and "sessionStorage" in html
 
