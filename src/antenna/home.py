@@ -3,8 +3,7 @@
 One HomeServer per data directory: its own 256-bit token, a bounded loopback
 HTTP server, and the single OpWorker that does all store/engine work. HTTP
 handlers only authenticate, validate the bounded body and reserve/wait;
-session-id existence is checked (read-only directory listing) before any
-reservation or path is built.
+session IDs are resolved on the worker before building any session paths.
 """
 
 from __future__ import annotations
@@ -16,17 +15,19 @@ import secrets
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from importlib import resources
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from antenna import home_core
+from antenna.config import ConfigError
 from antenna.home_core import CODE_TEXT, OpWorker, _all_ids
 from antenna.runner import Runner
 from antenna.store import DataDir
 from antenna.verify import checkpoint_log_errors
-from antenna.web import CSP, LIVENESS_S, MAX_HANDLERS, WebFrontEnd, _BoundedServer
+from antenna.web import CSP, LIVENESS_S, REQUEST_TIMEOUT_S, WebFrontEnd, _BoundedServer
 
 MAX_BODY = 16 * 1024
 ATTACH_TIMEOUT_S = 60.0
@@ -62,6 +63,9 @@ class HomeServer:
         self.page = _home_page_bytes()
         self.worker = OpWorker()
         self.shutdown_requested = threading.Event()
+        self._responses = threading.Condition()
+        self._pending_responses = 0
+        self._closing = False
         self._sit_lock = threading.Lock()
         self._active = None  # (reservation, fe, runner, cancel_event) while a sitting exists
         self.server = _BoundedServer(("127.0.0.1", port), self._handler_class())
@@ -114,8 +118,15 @@ class HomeServer:
                 runner.interrupted = True
 
     def close(self) -> None:
-        self.server.shutdown()
+        # The caller drains the worker first. A handler may still owe its
+        # response after the worker reservation or quit operation completes.
+        with self._responses:
+            self._closing = True
+        if self._thread.ident is not None:
+            self.server.shutdown()
         self.server.server_close()
+        with self._responses:
+            self._responses.wait_for(lambda: self._pending_responses == 0, timeout=REQUEST_TIMEOUT_S)
         self._remove_launch_file()
 
     # -- /sit (22.6) -------------------------------------------------------
@@ -126,10 +137,10 @@ class HomeServer:
 
         if sid not in home_core._all_ids(self.dd):
             return "missing", None
-        status, chk = home_core._classify_safe(self.dd, sid)
+        status, chk = home_core._classify(self.dd, sid)
         banner_active = bool(checkpoint_log_errors(self.dd))
         plan, settings = {}, {}
-        if chk is not None and status not in ("missing", "torn", "failed"):
+        if status not in ("missing", "torn", "failed"):
             recs = chk.public.good_records
             plan = recs[0]
             settings = plan["settings"]
@@ -269,11 +280,27 @@ class HomeServer:
     def _handler_class(self):
         hs = self
 
+        def track_response(handle):
+            def tracked(handler):
+                with hs._responses:
+                    if hs._closing:
+                        handler.close_connection = True
+                        return
+                    hs._pending_responses += 1
+                try:
+                    handle(handler)
+                finally:
+                    with hs._responses:
+                        hs._pending_responses -= 1
+                        hs._responses.notify_all()
+
+            return tracked
+
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
             server_version = "antenna"
             sys_version = ""
-            timeout = 5.0
+            timeout = REQUEST_TIMEOUT_S
 
             def log_message(self, format, *args) -> None:  # noqa: A002 - never log
                 pass
@@ -304,35 +331,32 @@ class HomeServer:
                 values = self.headers.get_all("Origin") or []
                 return len(values) == 1 and values[0] not in (None, "null") and values[0] == hs.origin
 
+            def _reject_unread(self, code: int):
+                self.close_connection = True
+                self._send(code, extra={"Connection": "close"})
+
+            @track_response
             def do_GET(self) -> None:
                 if not self._host_ok():
-                    return self._send(403)
-                if self._has_body():
-                    self.close_connection = True
-                    return self._send(400)
+                    return self._reject_unread(403)
                 path = urlsplit(self.path).path
+                if path.startswith("/api/") and not self._token_ok():
+                    return self._reject_unread(403)
+                lengths = [v.strip(" \t") for v in self.headers.get_all("Content-Length", [])]
+                empty_body = not lengths or (len(lengths) == 1 and lengths[0] and not lengths[0].strip("0"))
+                if "Transfer-Encoding" in self.headers or not empty_body:
+                    return self._reject_unread(400)
                 if path == "/":
                     return self._send_page()
-                if not path.startswith("/api/"):
-                    return self._send(404)
-                if not self._token_ok():
-                    return self._send(403)
                 if path == "/api/state":
-                    return self._send(200, hs._state())
+                    try:
+                        state = hs._state()
+                    except OSError:
+                        return self._send(500, {"code": "io_error"})
+                    return self._send(200, state)
                 if path == "/api/sessions":
                     return self._dispatch(self._op_sessions)
                 return self._send(404)
-
-            def _has_body(self) -> bool:
-                if (self.headers.get("Transfer-Encoding") or "").strip():
-                    return True
-                lengths = self.headers.get_all("Content-Length") or []
-                if not lengths:
-                    return False
-                try:
-                    return any(int(v) > 0 for v in lengths)
-                except ValueError:
-                    return True
 
             def _send_page(self):
                 self.send_response(200)
@@ -346,49 +370,46 @@ class HomeServer:
                 self.end_headers()
                 self.wfile.write(hs.page)
 
+            @track_response
             def do_OPTIONS(self) -> None:
-                self._send(405)
+                self._reject_unread(405)
 
             do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS
 
+            def handle_expect_100(self) -> bool:
+                # Defer the interim response until authentication and framing checks.
+                return True
+
+            @track_response
             def do_POST(self) -> None:
                 if not self._host_ok():
-                    return self._send(403)
+                    return self._reject_unread(403)
                 path = urlsplit(self.path).path
                 if not path.startswith("/api/"):
-                    return self._send(404)
-                if not self._token_ok():
-                    return self._send(403)
-                if not self._origin_ok():
-                    return self._send(403)
+                    return self._reject_unread(404)
+                if not self._token_ok() or not self._origin_ok():
+                    return self._reject_unread(403)
+                if "Transfer-Encoding" in self.headers:
+                    return self._reject_unread(400)
                 if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
-                    self.close_connection = True
-                    return self._send(415)
-                lengths = self.headers.get_all("Content-Length") or []
-                if len(lengths) != 1:
-                    self.close_connection = True
-                    return self._send(400)
-                try:
-                    length = int(lengths[0])
-                except ValueError:
-                    self.close_connection = True
-                    return self._send(400)
-                if length <= 0:
-                    # No framing (or an explicitly empty) body is never
-                    # coerced to {}; every endpoint here requires a real
-                    # JSON object, even the ones whose schema is {}.
-                    self.close_connection = True
-                    return self._send(400)
-                if length > MAX_BODY:
-                    self.close_connection = True
-                    return self._send(413)
+                    return self._reject_unread(415)
+                lengths = [v.strip(" \t") for v in self.headers.get_all("Content-Length", [])]
+                if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal():
+                    return self._reject_unread(400)
+                digits = lengths[0].lstrip("0")
+                if not digits:
+                    return self._reject_unread(400)
+                if len(digits) > len(str(MAX_BODY)) or int(digits) > MAX_BODY:
+                    return self._reject_unread(413)
+                length = int(digits)
+                if self.request_version >= "HTTP/1.1" and self.headers.get("Expect", "").lower() == "100-continue":
+                    super().handle_expect_100()
                 raw = self.rfile.read(length)
                 if len(raw) < length:
-                    self.close_connection = True
-                    return self._send(400)
+                    return self._reject_unread(400)
                 try:
                     body = json.loads(raw)
-                except ValueError:
+                except (ValueError, RecursionError):
                     return self._send(400)
                 if not isinstance(body, dict):
                     return self._send(400)
@@ -470,9 +491,13 @@ class HomeServer:
                 return home_core.report_pooled(hs.dd, hs.clock)
 
             def _op_plans(self, body: dict) -> None:
-                allowed = {"hi", "lo", "baseline", "hold_bits", "rate", "max_lateness_ms", "feedback"}
-                if not set(body) <= allowed:
+                if not body.keys() <= home_core._PLAN_KEYS.keys():
                     return self._send(400, {"code": "bad_request", "text": "unknown key"})
+                overrides = {home_core._PLAN_KEYS[key]: value for key, value in body.items()}
+                try:
+                    replace(hs.cfg, **overrides).validate()
+                except ConfigError as exc:
+                    return self._send(400, {"code": "bad_request", "text": str(exc)})
                 return self._dispatch(home_core.plan_new, hs.dd, hs.cfg, body, hs.clock)
 
             def _op_verify(self, body: dict) -> None:
@@ -497,13 +522,9 @@ class HomeServer:
                 peek = body.get("peek")
                 if not isinstance(peek, bool):
                     return self._send(400, {"code": "bad_request"})
-                if peek:
-                    if "confirm" not in body or not isinstance(body["confirm"], str):
-                        return self._send(400, {"code": "bad_request"})
-                else:
-                    if "confirm" in body:
-                        return self._send(400, {"code": "bad_request"})
                 confirm = body.get("confirm")
+                if ("confirm" in body and not isinstance(confirm, str)) or (peek and confirm != sid):
+                    return self._send(400, {"code": "bad_request"})
                 return self._dispatch_sid(sid, home_core.report_one, hs.dd, sid, peek, confirm, hs.clock)
 
             def _op_sit(self, sid: str) -> None:

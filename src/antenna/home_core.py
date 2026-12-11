@@ -211,13 +211,6 @@ def _classify(dd: DataDir, sid: str) -> tuple[str, Any]:
     return "planned", chk
 
 
-def _classify_safe(dd: DataDir, sid: str) -> tuple[str, Any]:
-    try:
-        return _classify(dd, sid)
-    except OSError:
-        return "failed", None
-
-
 def _eligibility(status: str, plan: dict, settings: dict, banner_active: bool) -> dict:
     if banner_active:
         return {"can_start": False, "can_peek": False, "can_repair": False, "can_recover": False}
@@ -286,15 +279,9 @@ def _row(dd: DataDir, sid: str, banner_active: bool) -> dict:
 
 
 def session_list(dd: DataDir) -> dict:
-    """{banner, rows} per section 22.3/22.4. Never opens a vault directly.
-
-    ``banner`` is None, "checkpoints_damaged" or "io_error" (the checkpoint
-    log or the directory could not be read; no rows can be classified)."""
-    try:
-        banner_active = bool(checkpoint_log_errors(dd))
-        ids = _all_ids(dd)
-    except OSError:
-        return {"banner": "io_error", "rows": []}
+    """List sessions, isolating per-session errors in their rows."""
+    banner_active = bool(checkpoint_log_errors(dd))
+    ids = _all_ids(dd)
     rows = [_row(dd, sid, banner_active) for sid in ids]
     return {"banner": "checkpoints_damaged" if banner_active else None, "rows": rows}
 
@@ -326,7 +313,7 @@ def verify(dd: DataDir, ids: list[str]) -> dict:
 
 def repair(dd: DataDir, sid: str, clock: Clock) -> dict:
     """Repair torn tail (torn only): repair_torn then additive_recover."""
-    status, _chk = _classify_safe(dd, sid)
+    status, _chk = _classify(dd, sid)
     if status != "torn":
         return {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
     try:
@@ -341,7 +328,7 @@ def repair(dd: DataDir, sid: str, clock: Clock) -> dict:
 
 def recover(dd: DataDir, sid: str, clock: Clock) -> dict:
     """Recover (needs recovery only): additive_recover."""
-    status, _chk = _classify_safe(dd, sid)
+    status, _chk = _classify(dd, sid)
     if status != "needs recovery":
         return {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
     try:
@@ -375,8 +362,8 @@ def report_one(dd: DataDir, sid: str, peek: Any, confirm: Any, clock: Clock) -> 
     if peek:
         if confirm != sid:
             return {"ok": False, "code": "bad_request", "text": CODE_TEXT["bad_request"]}
-        status, chk = _classify_safe(dd, sid)
-        if status not in ("planned", "in progress") or chk is None or not chk.clean:
+        status, chk = _classify(dd, sid)
+        if status not in ("planned", "in progress") or not chk.clean:
             return {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]}
     rep = analyze(dd, [sid], peek=peek, clock=clock)
     if sid in rep.ineligible:
@@ -390,7 +377,7 @@ def report_one(dd: DataDir, sid: str, peek: Any, confirm: Any, clock: Clock) -> 
 
 def report_pooled(dd: DataDir, clock: Clock) -> dict:
     """Pooled report over complete sessions. Never peeks."""
-    ids = [sid for sid in _all_ids(dd) if _classify_safe(dd, sid)[0] == "complete"]
+    ids = [sid for sid in _all_ids(dd) if _classify(dd, sid)[0] == "complete"]
     rep = analyze(dd, ids, peek=False, clock=clock)
     ineligible = {sid: rep.ineligible_codes.get(sid, "failed") for sid in rep.ineligible}
     eligible = [sid for sid in ids if sid not in rep.ineligible]

@@ -203,15 +203,14 @@
   function render(data) {
     const banner = $("banner");
     banner.hidden = !data.banner;
-    banner.textContent = data.banner === "io_error"
-      ? "The data directory could not be read (I/O error)."
-      : "The checkpoint log is damaged. Every action except Verify is disabled until it is repaired.";
+    banner.textContent = "The checkpoint log is damaged. Every action except Verify is disabled until it is repaired.";
     $("repair-ck").hidden = data.banner !== "checkpoints_damaged";
     // While the banner is active, every control except Verify, Verify all,
     // Refresh, Repair checkpoint log and Quit must stay disabled (the
     // per-row buttons already gate on can_start/can_peek/can_repair/
     // can_recover, which home_core clears while the banner is active).
     bannerActive = !!data.banner;
+    if (bannerActive) $("plan").hidden = true;
     $("new").disabled = bannerActive;
     $("pooled").disabled = bannerActive;
     const tb = $("rows");
@@ -319,6 +318,7 @@
   $("plan-cancel").addEventListener("click", () => { $("plan").hidden = true; });
   $("plan").addEventListener("submit", (e) => {
     e.preventDefault();
+    if (bannerActive) return;
     const body = {};
     for (const el of $("plan").elements) {
       if (!el.name || el.value === "") continue;

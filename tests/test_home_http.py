@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import re
 import threading
@@ -890,11 +891,11 @@ def test_verify_requires_sessions_key(hs):
     assert status == 400 and obj["code"] == "bad_request"
 
 
-def test_report_one_rejects_confirm_when_peek_false(hs, dd):
+def test_report_one_accepts_optional_string_confirm_when_peek_false(hs, dd):
     h = hs()
     sid = plan_session(dd)
     status, obj = req(h, "POST", f"/api/sessions/{sid}/report", body={"peek": False, "confirm": "whatever"})
-    assert status == 400 and obj["code"] == "bad_request"
+    assert status == 200 and obj["ok"]
 
 
 def test_report_one_rejects_non_string_confirm_when_peek_true(hs, dd):
@@ -1127,3 +1128,351 @@ def test_session_preflight_carries_recovered_actions_through_complete(dd, monkey
     code, payload, recovered = cli.session_preflight(dd, sid, SystemClock(), "web")
     assert code == "complete"
     assert isinstance(recovered, list)
+
+
+# Run the real HTTP parser and worker with an in-memory connection so these
+# regressions also run where the sandbox cannot create loopback listeners.
+@pytest.fixture
+def local_home(dd, clock, monkeypatch):
+    class Listener:
+        def __init__(self, _address, handler):
+            self.server_address = ("127.0.0.1", 12345)
+            self.handler = handler
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    monkeypatch.setattr("antenna.home._BoundedServer", Listener)
+    h = HomeServer(dd, Config(), clock)
+    yield h
+    h.request_shutdown()
+    assert h.worker.shutdown(timeout=2)
+    h.close()
+
+
+def _local_request(h, method, path, body=None, *, headers=None):
+    class Connection:
+        def settimeout(self, _timeout):
+            pass
+
+        def makefile(self, mode, _buffer_size):
+            assert mode == "rb"
+            return io.BytesIO(raw)
+
+        def sendall(self, data):
+            response_bytes.write(data)
+
+    fields = {"Host": h.host, "X-Antenna-Token": h.token, "Connection": "close"}
+    payload = b"" if body is None else json.dumps(body).encode()
+    if method == "POST":
+        fields.update({"Origin": h.origin, "Content-Type": "application/json"})
+    if payload:
+        fields["Content-Length"] = str(len(payload))
+    fields.update(headers or {})
+    request = f"{method} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in fields.items())
+    raw = request.encode() + b"\r\n" + payload
+    response_bytes = io.BytesIO()
+    h.server.handler(Connection(), ("127.0.0.1", 12346), h.server)
+    head, _, data = response_bytes.getvalue().partition(b"\r\n\r\n")
+    return int(head.split()[1]), json.loads(data) if data else None, head
+
+
+@pytest.mark.parametrize("method,path,body,headers,status", [
+    ("GET", "/api/state", {}, {"X-Antenna-Token": "wrong"}, 403),
+    ("GET", "/api/state", {}, {}, 400),
+    ("GET", "/api/state", None, {"Content-Length": "-1"}, 400),
+    ("POST", "/api/report", {}, {"X-Antenna-Token": "wrong", "Transfer-Encoding": "chunked"}, 403),
+    ("POST", "/api/report", {}, {"Transfer-Encoding": "chunked"}, 400),
+    ("POST", "/api/report", {}, {"Transfer-Encoding": ""}, 400),
+    ("POST", "/api/report", {}, {"Origin": "null", "Expect": "100-continue"}, 403),
+])
+def test_authentication_precedes_framing_and_rejected_bodies_close(local_home, method, path, body, headers, status):
+    actual, _, head = _local_request(local_home, method, path, body, headers={"Connection": "keep-alive", **headers})
+    assert actual == status
+    assert b"Connection: close" in head.split(b"\r\n")
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/plans", {"hi": "1"}),
+    ("/api/plans", {"hold_bits": False}),
+    ("/api/plans", {"feedback": "unknown"}),
+    ("/api/plans", {"rate": 500, "max_lateness_ms": 2}),
+    ("/api/plans", {"hi": 0, "lo": 0, "baseline": 0}),
+    ("/api/sessions/EXAMPLE/report", {"peek": True, "confirm": "example"}),
+    ("/api/sessions/EXAMPLE/report", {"peek": False, "confirm": None}),
+    ("/api/verify", {}),
+])
+def test_invalid_schema_precedes_busy(local_home, path, body):
+    h = local_home
+    reservation = h.worker.reserve("operation")
+    assert reservation is not None
+    try:
+        assert _local_request(h, "POST", path, body)[0] == 400
+        assert _local_request(h, "POST", "/api/plans", {})[0] == 409
+    finally:
+        h.worker.release(reservation)
+
+
+def test_checkpoint_read_error_is_request_level(local_home, dd, monkeypatch):
+    from pathlib import Path
+
+    read = Path.read_bytes
+
+    def fail_checkpoint(path):
+        if path == dd.checkpoints_path:
+            raise OSError("private checkpoint read error")
+        return read(path)
+
+    plan_session(dd)
+    monkeypatch.setattr(Path, "read_bytes", fail_checkpoint)
+    assert _local_request(local_home, "GET", "/api/sessions")[:2] == (500, {"code": "io_error"})
+
+
+def test_recover_vault_read_error_is_request_level(local_home, dd, monkeypatch):
+    from pathlib import Path
+
+    sid = plan_session(dd)
+    read = Path.read_bytes
+
+    def fail_vault(path):
+        if path == dd.vault_path(sid):
+            raise OSError("private vault read error")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_vault)
+    assert _local_request(local_home, "POST", f"/api/sessions/{sid}/recover", {})[:2] == (500, {"code": "io_error"})
+    status, data, _ = _local_request(local_home, "GET", "/api/sessions")
+    assert status == 200
+    assert data["rows"] == [{"id": sid, "status": "failed", "code": "io_error"}]
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("POST", "/api/quit", {}),
+    ("GET", "/api/sessions", None),
+])
+@pytest.mark.parametrize("stall", [False, True])
+def test_close_drains_response_with_socket_timeout(local_home, monkeypatch, method, path, body, stall):
+    from concurrent.futures import ThreadPoolExecutor
+
+    h = local_home
+    entered_send = threading.Event()
+    release_send = threading.Event()
+    entered_drain = threading.Event()
+    original_send = h.server.handler._send
+    original_wait = h._responses.wait_for
+    drain_budget = 0.1 if stall else 2
+
+    def pause_send(handler, *args, **kwargs):
+        entered_send.set()
+        assert release_send.wait(3)
+        return original_send(handler, *args, **kwargs)
+
+    def observe_drain(predicate, timeout=None):
+        entered_drain.set()
+        assert timeout == drain_budget
+        return original_wait(predicate, timeout)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(h.server.handler, "_send", pause_send)
+        patch.setattr(h._responses, "wait_for", observe_drain)
+        patch.setattr("antenna.home.REQUEST_TIMEOUT_S", drain_budget)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            response = pool.submit(_local_request, h, method, path, body)
+            try:
+                assert entered_send.wait(2)
+                if path == "/api/quit":
+                    assert h.shutdown_requested.is_set()
+                else:
+                    assert h.worker.busy is None
+                    h.request_shutdown()
+                assert h.worker.shutdown(timeout=2)
+                closing = pool.submit(h.close)
+                assert entered_drain.wait(2)
+                if stall:
+                    closing.result(timeout=2)
+                    assert not response.done()
+                else:
+                    assert not closing.done()
+            finally:
+                release_send.set()
+            assert response.result(timeout=2)[0] == 200
+            closing.result(timeout=2)
+
+
+def test_home_diagnostics_keep_torn_records_and_quarantine_private(local_home, dd, clock):
+    from antenna.canonical import sha256_hex
+    from antenna.home_core import CODE_TEXT
+    from antenna.store import read_log
+    from antenna.verify import verify_session
+    from conftest import DeterministicSource, complete_hold, controller
+
+    source = DeterministicSource(23)
+
+    def incomplete(sid):
+        make_session(dd, clock, source, session_id=sid, hi=2, lo=1, baseline=0, hold_bits=24)
+        sitting = controller(dd, sid, source, clock)
+        sitting.start_sitting()
+        complete_hold(sitting, clock)
+        return sitting
+
+    h = local_home
+    torn_ids = []
+    for stream, record_type in (("public", "hold"), ("vault", "score")):
+        sid = f"TORN-{stream}"
+        incomplete(sid)
+        path = dd.stream_path(sid, stream)
+        log = read_log(path)
+        assert log.good_records[-1]["type"] == record_type
+        partial = log.lines[-1][:-1]
+        assert partial.startswith(b"{") and not partial.endswith(b"}")
+        assert (b'"bits":' if stream == "public" else b'"ones":') in partial
+        path.write_bytes(b"\n".join(log.lines[:-1]) + b"\n" + partial)
+        check = verify_session(dd, sid)
+        assert check.torn and check.errors
+        torn_ids.append(sid)
+
+    progress_sid = "PROGRESS"
+    incomplete(progress_sid).stop("user_stop")
+    quarantine_sid = "QUARANTINE"
+    incomplete(quarantine_sid).stop("user_stop")
+    score = read_log(dd.vault_path(quarantine_sid)).lines[-1][:-1]
+    quarantine = dd.quarantine_path(quarantine_sid, "vault", 0, sha256_hex(score))
+    dd.write_atomic(quarantine, score, exclusive=True)
+    check = verify_session(dd, quarantine_sid)
+    assert not check.torn and any(quarantine.name in error for error in check.errors)
+
+    status, listing, _ = _local_request(h, "GET", "/api/sessions")
+    assert status == 200 and listing["banner"] is None
+    rows = {row["id"]: row for row in listing["rows"]}
+    for sid in torn_ids:
+        assert rows[sid] == {
+            "id": sid, "status": "torn", "code": "torn_tail",
+            "can_start": False, "can_peek": False, "can_repair": True, "can_recover": False,
+        }
+    assert rows[quarantine_sid] == {"id": quarantine_sid, "status": "failed", "code": "chain_broken"}
+    assert set(rows[progress_sid]) == {
+        "id", "plan_time", "slots", "feedback", "hold_bits", "rate", "input_modes",
+        "status", "attempted", "completed", "aborted", "aborts_by_reason", "sittings",
+        "peeks", "last_at", "can_start", "can_peek", "can_repair", "can_recover",
+    }
+    assert all(value not in json.dumps(listing) for value in (quarantine.name, sha256_hex(score)))
+
+    status, result, _ = _local_request(h, "POST", "/api/verify", {"sessions": []})
+    assert status == 200
+    assert result == {"codes": {
+        **dict.fromkeys(torn_ids, "torn_tail"), quarantine_sid: "chain_broken", progress_sid: "ok",
+    }}
+
+    for sid in [*torn_ids, quarantine_sid]:
+        url = f"/api/sessions/{sid}"
+        code = "failed" if sid == quarantine_sid else "torn"
+        assert _local_request(h, "POST", url + "/report", {"peek": False})[:2] == (
+            200, {"ok": False, "code": code, "text": CODE_TEXT[code]},
+        )
+        for action, body in (("report", {"peek": True, "confirm": sid}), ("recover", {})):
+            assert _local_request(h, "POST", f"{url}/{action}", body)[:2] == (
+                409, {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]},
+            )
+    assert _local_request(h, "POST", f"/api/sessions/{quarantine_sid}/repair", {})[:2] == (
+        409, {"ok": False, "code": "not_eligible", "text": CODE_TEXT["not_eligible"]},
+    )
+    # The retained score prevents repair of the public hold. The vault
+    # score can be regenerated from the intact public hold.
+    for sid, code in zip(torn_ids, ("refused", "ok"), strict=True):
+        assert _local_request(h, "POST", f"/api/sessions/{sid}/repair", {})[:2] == (
+            200, {"ok": code == "ok", "code": code, "text": CODE_TEXT[code]},
+        )
+
+    assert _local_request(h, "POST", f"/api/sessions/{progress_sid}/report",
+                          {"peek": False, "confirm": "optional"})[:2] == (
+        200, {"ok": True, "lines": [
+            f"Session {progress_sid}  [in progress] attempted 1/3, completed 1, aborted 0; peeks 0"
+            " - outcomes hidden until complete (use --peek; it is recorded)",
+        ]},
+    )
+
+
+def test_home_list_and_verify_read_vault_only_through_verifier(local_home, dd, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    sid = plan_session(dd)
+    vault = dd.vault_path(sid)
+    read = Path.read_bytes
+    calls = []
+
+    def guard(path):
+        if path.parent == vault.parent:
+            # Inspect below read_log, which is imported under different aliases.
+            caller = sys._getframe(1)
+            if caller.f_globals["__name__"] == "antenna.store":
+                caller = caller.f_back
+            assert caller.f_globals["__name__"] == "antenna.verify"
+            calls.append(path)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", guard)
+    assert _local_request(local_home, "GET", "/api/sessions")[0] == 200
+    assert _local_request(local_home, "POST", "/api/verify", {"sessions": [sid]})[:2] == (
+        200, {"codes": {sid: "ok"}},
+    )
+    assert calls == [vault, vault]
+
+
+def test_damaged_checkpoint_banner_closes_open_plan_form():
+    import shutil
+    import subprocess
+
+    from antenna.home import _home_page_bytes
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to run the home page script")
+    script = _home_page_bytes().decode().split("<script>", 1)[1].split("</script>", 1)[0]
+    harness = r"""
+const assert = require("node:assert/strict");
+const elements = new Map();
+const get = (id) => {
+  if (!elements.has(id)) {
+    elements.set(id, {
+      hidden: true,
+      elements: [],
+      handlers: {},
+      addEventListener(name, callback) { this.handlers[name] = callback; }
+    });
+  }
+  return elements.get(id);
+};
+globalThis.document = {getElementById: get, querySelectorAll: () => []};
+globalThis.location = {hash: ""};
+globalThis.sessionStorage = {getItem: () => "test-token"};
+globalThis.window = {addEventListener() {}};
+let banner = null;
+let planPosts = 0;
+globalThis.fetch = async (path) => {
+  if (path === "/api/plans") planPosts++;
+  return {status: 200, json: async () => path === "/api/state" ? {} : {banner, rows: []}};
+};
+"""
+    scenario = r"""
+setImmediate(async () => {
+  get("new").handlers.click();
+  assert.equal(get("plan").hidden, false);
+  banner = "checkpoints_damaged";
+  await get("refresh").handlers.click();
+  assert.equal(get("banner").hidden, false);
+  assert.equal(get("plan").hidden, true);
+  assert.equal(get("new").disabled, true);
+  assert.equal(get("pooled").disabled, true);
+  get("plan").handlers.submit({preventDefault() {}});
+  assert.equal(planPosts, 0);
+  banner = null;
+  await get("refresh").handlers.click();
+  assert.equal(get("new").disabled, false);
+  assert.equal(get("plan").hidden, true);
+});
+"""
+    subprocess.run([node, "-"], input="\n".join((harness, script, scenario)), text=True, check=True, timeout=5)
