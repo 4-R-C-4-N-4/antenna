@@ -327,3 +327,12 @@ def test_minutes_include_holds_released_early(dd, clock):
     sampled = sum(r["n_bits"] for r in public if r["type"] in ("hold", "aborted"))
     assert row["aborted"] == 1 and sampled > 3 * 200
     assert row["minutes"] == round(sampled / 20 / 60, 1) == 0.7  # 30 s completed + 9.5 s released early
+
+
+def test_cli_progress_uses_the_schema_checking_checkpoint_gate(dd, clock, monkeypatch, capsys):
+    import antenna.verify as verify_mod
+
+    _finished(dd, clock, 30)
+    monkeypatch.setattr(verify_mod, "checkpoint_log_errors", lambda _dd: ["checkpoints.jsonl: schema"])
+    assert cli.main(["--data-dir", str(dd.root), "progress"]) == cli.EXIT_VERIFY
+    assert "damaged" in capsys.readouterr().err

@@ -280,8 +280,11 @@ def cmd_progress(dd: DataDir) -> int:
     from antenna.home_core import _all_ids
     from antenna.progress import progress, text_lines
 
+    from antenna.verify import checkpoint_log_errors
+
     ui_term.info(f"data: {dd.root.resolve()}")
-    if _checkpoints_damaged(dd):
+    if checkpoint_log_errors(dd):  # chain and schema, the same gate as home
+        ui_term.err("checkpoints.jsonl is damaged; run `antenna recover --checkpoints`")
         return EXIT_VERIFY
     ids = _all_ids(dd)
     data = progress(dd, ids)

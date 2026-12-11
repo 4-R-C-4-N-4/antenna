@@ -327,7 +327,10 @@
     show(ids.length === 1 ? "Verify " + ids[0] : "Verify all", lines.length ? lines : ["no sessions"]);
   }
 
-  $("refresh").addEventListener("click", () => act(load));
+  $("refresh").addEventListener("click", () => act(async () => {
+    await load();
+    if (!$("prog").hidden && !bannerActive) await loadProgress(false);   // keep an open Progress panel current
+  }));
   $("verify-all").addEventListener("click", () => act(() => verify([])));
   $("pooled").addEventListener("click", () => act(async () => {
     const res = await api("POST", "/api/report", {});
@@ -382,7 +385,8 @@
   function where(rate, luck) {
     return rate > luck[1] ? "above the luck range" : rate < luck[0] ? "below the luck range" : "within the luck range";
   }
-  $("progress").addEventListener("click", () => act(async () => {
+  $("progress").addEventListener("click", () => act(() => loadProgress(true)));
+  async function loadProgress(scroll) {
     const res = await api("GET", "/api/progress");
     if (!(res.status === 200 && res.data.ok)) { say(failure(res), "bad"); return; }
     say("");
@@ -412,8 +416,8 @@
     if (d.unfinished) note.push(`${d.unfinished} unfinished session${d.unfinished === 1 ? "" : "s"} (scored once complete)`);
     if (d.unreadable) note.push(`${d.unreadable} needing attention`);
     $("prog-note").textContent = note.length ? "Not included: " + note.join("; ") + "." : "";
-    $("prog").scrollIntoView({ behavior: "smooth", block: "start" });
-  }));
+    if (scroll) $("prog").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
   $("plan-quick").addEventListener("click", () => {
     const f = $("plan").elements;
     f.hi.value = 25; f.lo.value = 25; f.baseline.value = 10; f.hold_bits.value = 100;

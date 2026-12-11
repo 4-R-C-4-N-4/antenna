@@ -6,6 +6,22 @@ Bump it with every change you install, add an entry here, and reinstall:
 `antenna --version`. Plans record the version that created them
 (`app_version`); resuming does not depend on it.
 
+## 0.3.1 - 2026-12-11
+
+Fixes from codex spec reviews 12-14 (final: GREEN with minor fixes, applied):
+
+- Progress never counts a lost, torn or no-longer-checkpointed session as
+  unfinished; it shows under "need attention". Completion is read from the
+  public log before any verification.
+- Exact luck ranges for small sessions; sessions without HI/LO holds still
+  show; order follows completion time; minutes include early releases;
+  one unreadable session no longer blanks the report.
+- Read-only commands (`list`, `progress`, `verify-log`, `analyze`) never
+  create the data directory; config and data-root lookup errors are reported
+  instead of crashing or silently using defaults.
+- Session shortcuts count endings and beginnings together.
+- Home: Refresh also refreshes an open Progress panel.
+
 ## 0.3.0 - 2026-12-11
 
 - Data now lives in `~/.antenna` by default (still `--data-dir` /

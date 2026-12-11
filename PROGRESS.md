@@ -82,6 +82,9 @@ layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 | Code review 5 (session home) | NOT READY (12 defects) | fixed on home-fix-a/b (03100b9, 51afcbe, 850f30a) |
 | Code review 6 | NOT READY (5 partial, 5 new) | fixed on home-fix-c/d, merged |
 | Code review 7 | SHIP after fixes (1 medium, 1 partial, 1 minor) | fixed: token refresh on pasted URL (`hashchange`), sessions-dir scan and Verify read errors return 500, peek second-pass quarantine test |
+| Spec review 12 (v12: practice roadmap, section 23 progress, with code) | BLOCKED (5 medium) | fixed (61b4bdd) |
+| Spec review 13 | BLOCKED (1 new medium: lost/torn sessions shown as unfinished) | fixed (e415364) |
+| Spec review 14 | GREEN with minor fixes | minors applied (0.3.1): Refresh updates Progress, CLI uses the schema-checking checkpoint gate |
 
 Known limitation (documented, not fixed): if a torn-tail repair is itself
 interrupted while writing its audit record *and* the half-written audit
@@ -177,10 +180,9 @@ progress (section 23).
 
 ## Next
 
-1. Codex review of spec v12 (sections 18, 21.1, 23) against the code.
-2. Practice with quick plans for a week; then decide session size and hold
+1. Practice with quick plans for a week; then decide session size and hold
    length from how it felt (spec section 20, item 1).
-3. Phase 2 items (named mental approaches with per-approach progress, CSV
+2. Phase 2 items (named mental approaches with per-approach progress, CSV
    export) each get a spec section and a green review before code.
-4. Open Phase 0 item: an abort recorded and excluded in real use happens
+3. Open Phase 0 item: an abort recorded and excluded in real use happens
    naturally the first time a hold is released early.
