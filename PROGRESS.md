@@ -17,7 +17,7 @@ Phase 0 acceptance (spec section 18):
   resuming acquisition is refused with instructions to create a new plan.
 - [x] 100 completed holds logged across real sessions: session
   20261211-145334-fe94 in `./data` (50 HI, 50 LO, 20 baseline, 200-bit holds,
-  2026-12-11, about 46 minutes of holding across one 3h46m sitting with breaks).
+  2026-12-11, 20 minutes of actual holding inside one 3h46m sitting with breaks).
   Result: 50.2% of 20,000 target bits matched (permutation p = 0.62),
   consistent with chance. Minimum detectable lean is about 1 point.
 - [x] Chains and checkpoints verify on that real data (`verify-log` ok).
