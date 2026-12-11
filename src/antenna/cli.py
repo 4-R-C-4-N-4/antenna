@@ -179,7 +179,7 @@ def _term_support() -> str:
 
 
 def cmd_plan_new(args, cfg: Config, dd: DataDir, clock) -> int:
-    from antenna.protocol import new_session
+    from antenna.protocol import SessionIdCollision, new_session
 
     for attr, val in (
         ("target_hi", args.hi),
@@ -195,7 +195,11 @@ def cmd_plan_new(args, cfg: Config, dd: DataDir, clock) -> int:
     cfg.validate()
     if _checkpoints_damaged(dd):
         return EXIT_VERIFY
-    sid = new_session(dd, cfg, clock)
+    try:
+        sid = new_session(dd, cfg, clock)
+    except SessionIdCollision as exc:
+        ui_term.err(str(exc))
+        return EXIT_VERIFY
     ui_term.info(sid)
     ui_term.info(
         f"  {cfg.target_hi} HI + {cfg.target_lo} LO + {cfg.baseline} baseline slots, "
@@ -299,6 +303,9 @@ def cmd_session_run(args, dd: DataDir, clock) -> int:
     if controller.failed is not None:
         ui_term.err(f"the sitting stopped on a write failure: {controller.failed!r}")
         ui_term.err(f"run `antenna recover {sid}` before the next sitting")
+        return EXIT_VERIFY
+    if reason == "failed":
+        ui_term.err("the sitting stopped on an error")
         return EXIT_VERIFY
     done = len([r for r in controller.public.records if r["type"] in ("hold", "aborted")])
     ui_term.info(f"sitting ended ({reason}): {done}/{controller.total} slots attempted")
@@ -410,7 +417,7 @@ def cmd_analyze(args, dd: DataDir, clock) -> int:
         return EXIT_VERIFY
     rep = analyze(dd, ids, peek=args.peek, clock=clock)
     ui_term.info(rep.text())
-    return EXIT_OK
+    return EXIT_VERIFY if "io_error" in rep.ineligible_codes.values() else EXIT_OK
 
 
 def cmd_calibrate(args, cfg: Config, dd: DataDir, clock) -> int:
@@ -501,36 +508,54 @@ def cmd_recover(args, dd: DataDir, clock) -> int:
 
 
 def cmd_home(args, cfg: Config, dd: DataDir, clock) -> int:
-    import webbrowser
-
     from antenna.home import HomeServer
 
-    try:
-        hs = HomeServer(dd, cfg, clock, port=args.port)
-    except OSError as exc:
-        ui_term.err(f"cannot listen on 127.0.0.1:{args.port}: {exc.strerror or exc}")
-        return EXIT_USAGE
-    # Handlers are installed before start()/browser launch and stay in place
-    # through every bit of cleanup; they are only restored (by __exit__)
-    # after the worker and server have actually stopped (section 22.1/22.2).
-    with _interrupts_to_home(hs) as sig:
-        hs.start()
-        ui_term.info(f"antenna home: {dd.root.resolve()}")
-        ui_term.info(f"open this in a browser on this machine:\n  {hs.url}")
-        if not args.no_browser:
-            launch = hs.launch_file()
-            webbrowser.open(launch.as_uri())
-        while not hs.shutdown_requested.is_set():
-            if sig.flag:
-                hs.request_shutdown()
-                break
-            hs.shutdown_requested.wait(0.2)
-        # Keep waiting (never exit with work outstanding) until the admitted
-        # operation and the worker thread have actually stopped.
-        while not hs.worker.shutdown(timeout=65.0):
-            pass
-        hs.close()
+    with _interrupts_to_home() as sig:
+        try:
+            hs = HomeServer(dd, cfg, clock, port=args.port)
+        except OSError as exc:
+            ui_term.err(f"cannot listen on 127.0.0.1:{args.port}: {exc.strerror or exc}")
+            return EXIT_USAGE
+        started = False
+        try:
+            hs.start()
+            started = True
+            ui_term.info(f"antenna home: {dd.root.resolve()}")
+            ui_term.info(f"open this in a browser on this machine:\n  {hs.url}")
+            sys.stdout.flush()
+            if not args.no_browser and not sig.flag and not hs.shutdown_requested.is_set():
+                _launch_home_browser(hs)
+            while not sig.flag and not hs.shutdown_requested.is_set():
+                hs.shutdown_requested.wait(0.2)
+        finally:
+            hs.request_shutdown()
+            # The data lock must outlive every admitted operation.
+            hs.worker.shutdown()
+            if started:
+                hs.close()
+            else:
+                # BaseServer.shutdown() needs a running serve_forever loop.
+                hs.server.server_close()
     return EXIT_OK
+
+
+def _launch_home_browser(hs) -> None:
+    import threading
+    import webbrowser
+
+    def open_browser(uri):
+        try:
+            webbrowser.open(uri)
+        except Exception:
+            ui_term.err("could not open the home page in a browser")
+
+    try:
+        # Keep launch-file creation and cleanup on the same thread. Only the
+        # external browser command may continue running during shutdown.
+        uri = hs.launch_file().as_uri()
+        threading.Thread(target=open_browser, args=(uri,), name="antenna-browser", daemon=True).start()
+    except (OSError, RuntimeError):
+        ui_term.err("could not open the home page in a browser")
 
 
 class _interrupts_to_home:
@@ -543,8 +568,7 @@ class _interrupts_to_home:
     hs.request_shutdown() outside of signal-handler context.
     """
 
-    def __init__(self, hs):
-        self.hs = hs
+    def __init__(self):
         self.flag = False
         self.old: dict = {}
 

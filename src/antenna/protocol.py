@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import secrets
 from dataclasses import asdict, dataclass
+from os.path import lexists
 
 from antenna import __version__
 from antenna.canonical import commitment
@@ -14,6 +15,11 @@ from antenna.store import ChainLog, DataDir, StoreError, read_head
 
 PRIMARY_METRIC = "hi_lo_separation_within_session_permutation"
 STOPPING_RULE = "all_slots_attempted"
+SESSION_ID_ATTEMPTS = 8
+
+
+class SessionIdCollision(StoreError):
+    """No unused session ID was available."""
 
 
 @dataclass(frozen=True)
@@ -34,6 +40,16 @@ def build_slots(hi: int, lo: int, baseline: int, rng: random.Random) -> list[Slo
 
 def new_session_id(clock: Clock) -> str:
     return clock.utc_now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+
+
+def _allocate_session_id(dd: DataDir, clock: Clock, session_id: str | None) -> str:
+    for _ in range(1 if session_id else SESSION_ID_ATTEMPTS):
+        sid = session_id or new_session_id(clock)
+        if not lexists(dd.public_path(sid)) and not lexists(dd.vault_path(sid)):
+            return sid
+    if session_id:
+        raise SessionIdCollision(f"session id collision: {session_id}")
+    raise SessionIdCollision("could not allocate a unique session id")
 
 
 def plan_settings(cfg: Config, source_name: str, generation: str) -> dict:
@@ -77,9 +93,7 @@ def new_session(
     """
     cfg.validate()
     dd.ensure()
-    sid = session_id or new_session_id(clock)
-    if dd.public_path(sid).exists() or dd.vault_path(sid).exists():
-        raise StoreError(f"session id collision: {sid}")
+    sid = _allocate_session_id(dd, clock, session_id)
     slots = build_slots(cfg.target_hi, cfg.target_lo, cfg.baseline, rng or random.SystemRandom())
     slot_dicts = [asdict(s) for s in slots]
     nonce = secrets.token_hex(32)

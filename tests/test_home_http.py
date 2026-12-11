@@ -1055,7 +1055,7 @@ def test_signal_handler_only_sets_a_flag_not_the_event():
             self.requests += 1
 
     hs_stub = FakeHS()
-    guard = cli._interrupts_to_home(hs_stub)
+    guard = cli._interrupts_to_home()
     with guard:
         handler = __import__("signal").getsignal(__import__("signal").SIGTERM)
         handler(__import__("signal").SIGTERM, None)
@@ -1073,11 +1073,15 @@ def test_cmd_home_waits_out_a_false_worker_shutdown(monkeypatch, tmp_path):
     from antenna.config import Config
 
     calls = []
+    made = []
 
     class FakeWorker:
         def shutdown(self, timeout=None):
             calls.append(timeout)
-            return len(calls) >= 3  # False twice, then True: must keep waiting
+            return True
+
+        def request_shutdown(self):
+            pass
 
     class FakeHS:
         def __init__(self, *a, **k):
@@ -1085,9 +1089,13 @@ def test_cmd_home_waits_out_a_false_worker_shutdown(monkeypatch, tmp_path):
             self.shutdown_requested.set()  # exit the wait loop immediately
             self.worker = FakeWorker()
             self.closed = False
+            made.append(self)
 
         def start(self):
             pass
+
+        def request_shutdown(self):
+            self.shutdown_requested.set()
 
         def launch_file(self):
             return tmp_path / "open.html"
@@ -1104,7 +1112,8 @@ def test_cmd_home_waits_out_a_false_worker_shutdown(monkeypatch, tmp_path):
     dd_stub = type("DD", (), {"root": tmp_path})()
     rc = cli.cmd_home(args, Config(), dd_stub, None)
     assert rc == cli.EXIT_OK
-    assert len(calls) == 3, "cmd_home must keep calling worker.shutdown until it returns True"
+    assert calls == [None], "cmd_home must wait without a timeout for admitted work to stop"
+    assert made and made[0].closed
 
 
 # -- defect 10: recovered actions carried through every preflight result ---
