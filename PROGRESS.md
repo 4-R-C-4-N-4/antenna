@@ -15,10 +15,15 @@ Phase 0 acceptance (spec section 18):
   exercised Stop for now.
 - [x] A plan made by the Tk-era CLI verifies with its original config;
   resuming acquisition is refused with instructions to create a new plan.
-- [ ] 100 completed holds logged across real sessions
-- [ ] Chains and checkpoints verify on that real data
-- [ ] Aborts recorded and excluded in real use
-- [ ] Channel file written from real sessions
+- [x] 100 completed holds logged across real sessions: session
+  20261211-145334-fe94 in `./data` (50 HI, 50 LO, 20 baseline, 200-bit holds,
+  2026-12-11, about 46 minutes of holding across one 3h46m sitting with breaks).
+  Result: 50.2% of 20,000 target bits matched (permutation p = 0.62),
+  consistent with chance. Minimum detectable lean is about 1 point.
+- [x] Chains and checkpoints verify on that real data (`verify-log` ok).
+- [ ] Aborts recorded and excluded in real use: that session had no aborts.
+- [ ] Channel file written from real sessions: `calibrate --until 2026-12-12`
+  succeeds on a scratch copy; not yet run in the real data directory.
 - [x] Tests run on Linux, Windows and macOS in CI (`.github/workflows/tests.yml`). The
   real-clock tests use 5 bit/s with 190 ms tolerance on macOS, because hosted
   macOS runners oversleep a 50 ms timer by about 50 ms.
