@@ -1,6 +1,6 @@
 # Psychic antenna: code specification
 
-Status: draft v12 (section 18 reorders the roadmap around practice; section 23 adds practice progress; section 21.1 moves the default data directory to `~/.antenna`). v11: section 22 adds the session home page, codex review 11 GREEN with minor fixes, applied; v10 replaced Tk with web and terminal front ends; earlier:
+Status: draft v13 (section 24 adds training mode). v12: (section 18 reorders the roadmap around practice; section 23 adds practice progress; section 21.1 moves the default data directory to `~/.antenna`). v11: section 22 adds the session home page, codex review 11 GREEN with minor fixes, applied; v10 replaced Tk with web and terminal front ends; earlier:
 six spec reviews, review 6 verdict GREEN, see `docs/reviews/`), ready to implement Phase 0
 Goals: [`GOALS.md`](../GOALS.md) (why, hypotheses, success criteria)
 Background: *Psychic Antenna Survey and Architecture*
@@ -550,6 +550,7 @@ antenna plan new [--quick]                  # --quick: practice Phase 1
 antenna session run <session-id>
 antenna list                                # practice Phase 1
 antenna progress                            # practice Phase 1 (section 23)
+antenna train                               # practice Phase 1 (section 24)
 antenna home
 antenna analyze [session-id...] [--peek]
 antenna analyze --held-out-from DATE        # research: calibration track
@@ -614,7 +615,7 @@ what helps practice, not by research questions.
 | Phase | Build | Done when |
 | ---: | --- | --- |
 | 0 | Section 21 and 22: measurement sessions, OS entropy, web and terminal hold front ends, installable tool, vault + chained logs + checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`, `verify-log`, `recover`, `home` | Section 21/22 tests green; 100 completed holds logged; chains and checkpoints verify; aborts recorded and excluded; channel file written |
-| 1 | Practice space: one data home (`~/.antenna`), `list`, short ids, quick plans, practice progress (section 23) in CLI and home, `delayed`-feedback plans totalled apart from measured ones | Section 23 tests green; a week of real sessions readable in Progress; the user reports a session size and hold length they can sustain |
+| 1 | Practice space: one data home (`~/.antenna`), `list`, short ids, quick plans, practice progress (section 23) in CLI and home, `delayed`-feedback plans totalled apart from measured ones; training mode with live feedback (section 24) | Section 23 and 24 tests green; a week of real sessions readable in Progress; the user reports a session size and hold length they can sustain |
 | 2 | Practice depth, each item specified before it is built: named mental approaches per plan with progress per approach; session length presets chosen from real use; export of finished sessions (CSV) | Per item: spec review green, tests green, used in real sessions |
 | later | Research tracks, optional and each with its own spec review: calibration studies (sham feedback, held-out fits, shrinkage), codebook speller, LLM-prior speller, holistic channel and feature proposer (sections 9-12) | As written in those sections |
 
@@ -709,6 +710,8 @@ its CLI.
   levels down) that do.
 - `antenna progress`: practice progress over finished sessions (section
   23).
+- `antenna train [--port N] [--no-browser]`: a training sitting with
+  live feedback (section 24).
 - `antenna plan new --quick`: 25 HI + 25 LO + 10 baseline slots of 100
   bits (5 s at the default 20 bits/s). Explicit flags still override.
 
@@ -1350,6 +1353,7 @@ random per process).
 | --- | --- | --- |
 | `GET /api/state` | none | data dir, version, `busy`: `null`, `"operation"`, `"sitting"` or `"shutting_down"` |
 | `GET /api/sessions` | none | global banner and the list (section 22.4) |
+| `POST /api/train` | `{}` | start a training sitting (section 24); same handoff and replies as `/sit` |
 | `GET /api/progress` | none | practice progress (section 23); 409 `checkpoints_damaged` while the banner is active |
 | `POST /api/plans` | optional `hi`, `lo`, `baseline`, `hold_bits`, `rate`, `max_lateness_ms` (integers), `feedback` (`"none"` or `"delayed"`) | `plan new`; returns the id |
 | `POST /api/sessions/<id>/sit` | `{}` | section 22.6; returns `{url}` |
@@ -1533,6 +1537,142 @@ bits equal the vault scores; running totals and their order; kinds
 totalled separately; exact luck ranges for small sessions; sessions
 without target bits; a per-session read error; refusal on a damaged
 checkpoint log over CLI and HTTP; token required.
+
+## 24. Training mode
+
+Measured sessions (sections 21-23) are blind tests. **Training** is a
+separate mode for learning: the person picks HI or LO, holds for as long
+as they like, and watches the raw bits move a bar while they hold, so they
+can notice what success feels like and repeat it. Training is never
+blind and never confirmatory. It shares the hold engine, bit source,
+timing rules and append-only logging, and keeps its own files and totals
+so it can never mix with measured sessions.
+
+### 24.1 Sitting
+
+- `antenna train [--port N] [--no-browser]` runs one training sitting in
+  the browser (web front end only; no terminal UI yet). Home offers the
+  same as **Train** (`POST /api/train`, body `{}`), using the sitting
+  handoff of section 22.6 unchanged: one reservation, one listener, the
+  same tokens, liveness, return link and shutdown rules.
+- Each sitting is one new training log (24.3). It takes the data lock
+  for its whole duration, like `session run`.
+- **Target.** Before a hold the page shows the current target, HI or LO.
+  The person sets it with buttons or keys (Up/H for HI, Down/L for LO).
+  The first hold of a sitting needs an explicit choice; afterwards the
+  choice stays until changed. Changing it renders a new armed view; as in
+  section 21.4, a press starts a hold only if it was made with the
+  current armed view (the current target) on screen.
+- **Length.** A hold samples on the absolute schedule of section 21.4 for
+  as long as the input stays down. It ends on release, focus loss, window
+  close, a timing fault, or the safety limit of `max_hold_bits` (12,000
+  bits: 10 minutes at the default 20 bits/s). Every ending is normal in
+  training: the hold is written with its `end` reason and every bit it
+  sampled. A hold that ends before its first bit is read writes nothing.
+- No file I/O happens while a hold is sampling (section 21.4); the hold
+  record is written when it ends. Bits of a hold in progress when the
+  process dies are lost; that is the only way a sampled bit can go
+  unrecorded.
+
+### 24.2 Live feedback
+
+While holding, the page receives one view per sampled bit with:
+`target`, `n` (bits so far) and `walk` (ones minus zeros so far, the
+raw running tally; no averaging, smoothing or windowing).
+
+- **The bar** is vertical and centred: it rises one step for every 1 and
+  falls one step for every 0, starting from the middle at each press.
+  The half of the bar that is "your way" (up for HI, down for LO) is
+  shaded, and the bar is drawn in the accent colour while it is on that
+  side.
+- **The luck band** is drawn around the middle at `±1.96·sqrt(n)` steps,
+  the range a fair coin's tally usually stays within after `n` bits. It
+  widens as the hold goes on.
+- **Scale.** Half the bar's height is `max(40, 1.25·max|walk|,
+  1.25·1.96·sqrt(n))` steps over the hold so far; it only grows during a
+  hold and resets at the next press, so the bar never moves unless bits
+  arrive.
+- **Numbers** under the bar: tally relative to the target (`+14 your
+  way`), bits so far, and the share that went your way.
+
+After a hold the page shows `matches of n went your way (share)`, and the
+sitting so far: share over all its bits, and over HI and LO holds
+separately.
+
+**Felt right.** After a hold the person may mark it once (button or key
+M) and add a short note (at most 200 characters, may be empty), for
+example what they were doing. A mark is a `mark` record after the hold.
+Notes are free text and are rendered as text only.
+
+Esc or **Stop** ends the sitting (`training_end`); the page then shows
+the return link.
+
+### 24.3 Storage
+
+Training logs live in `DATA_DIR/training/<id>.jsonl`, one per sitting,
+`<id>` in the session id format. They are hash-chained like session logs
+(section 21.2, same canonical encoding and `ChainLog`), with no vault, no
+plan, no assignment and no checkpoints: nothing in training is sealed,
+and it is exploratory by definition. Records (all with the common fields
+`v`, `type`, `session`, `seq`, `prev_hash`, `at`, `hash`):
+
+| type | fields |
+| --- | --- |
+| `training_start` | `app_version`, `ui` (`web`), `settings`: `bits_per_second`, `max_lateness_ms`, `max_hold_bits`, `input_modes`, `source`, `generation` |
+| `training_hold` | `target` (1 HI, 0 LO), `input`, `started_at`, `ended_at`, `end` (`release`, `focus_lost`, `window_closed`, `timing`, `limit`), `n_bits` (1 to `max_hold_bits`), `bits`, `offsets_us`, `max_lateness_us`, `ones`, `matches` |
+| `mark` | `hold` (seq of an earlier `training_hold`, marked at most once), `note` (string, at most 200 characters) |
+| `training_end` | `reason` (`user_stop`, `window_closed`, `failed`), `holds`, `bits`, `matches` |
+
+Verification (`verify-log` checks training logs too, reported as
+`training <id>`): chain; record schemas; `bits` length equals `n_bits`;
+`ones` and `matches` equal what `bits` and `target` give; one offset per
+bit, non-negative and strictly increasing; marks point to an earlier,
+unmarked hold; nothing after `training_end`. A log without
+`training_end` (the process died) or with a torn tail still verifies its
+complete prefix and is reported as "ended without close" or "torn
+tail"; its complete holds still count. There is no recovery command for
+training logs: a new sitting always starts a new file.
+
+`list` and the home session list show measured sessions only. Training
+logs never appear in `analyze`, `calibrate` or pooled reports.
+
+### 24.4 Training in progress
+
+`antenna progress` and home's Progress add a **Training** section, built
+only from training logs that verify (prefix rule above):
+
+- per sitting: date, holds, minutes of holding, bits, share your way, its
+  luck range (section 23 formula), and the HI and LO shares separately;
+- totals over all training: share your way with its luck range, and HI
+  and LO separately. Because the person chooses the target, a small bias
+  in the source could look like skill if one target is chosen more
+  often; the split makes that visible.
+- **Every sampled bit counts**, whatever ended the hold. Shares are
+  always pooled over bits (matches / bits), never "holds that ended
+  ahead": with free stopping, the pooled share of a fair coin still
+  centres on 50%, while a count of holds that ended ahead does not.
+- Marked holds are listed (date, target, share of that hold, note),
+  newest first, at most 20, under the line "picked after seeing the
+  result, so they say nothing about chance". Their shares are never
+  totalled.
+
+Training totals are never added to measured or practice totals.
+
+### 24.5 Tests
+
+Engine: a hold of any length up to the limit, every `end` reason written
+with its bits, the limit ending a hold, no write while sampling, nothing
+written for a zero-bit hold, a press against a stale target view not
+starting a hold, the first hold refused until a target is chosen.
+Runner/web: per-bit views carry `walk` and `n` that match the bits;
+target and mark events validated (unknown target, over-long note,
+mark before any hold, second mark of a hold); measured sittings' views
+still carry no tallies. Storage: verification catches each field rule,
+counts a crashed log's prefix, and `list`/`analyze` ignore training logs.
+Progress: pooled shares and HI/LO split equal the log, marks listed but
+not totalled, training kept out of measured/practice totals. Home:
+`POST /api/train` handoff, busy and shutdown paths as for `/sit`. A
+real-browser check of the bar.
 
 ## Appendix A. Deferred designs
 
