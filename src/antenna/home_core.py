@@ -24,7 +24,7 @@ from typing import Any, Callable
 from antenna.analysis import INTERPRETATION, analyze
 from antenna.clock import Clock
 from antenna.config import Config, ConfigError
-from antenna.protocol import new_session
+from antenna.protocol import SessionIdCollision, new_session
 from antenna.recovery import RecoveryRefused, additive_recover, repair_torn
 from antenna.recovery import repair_checkpoints as _recovery_repair_checkpoints
 from antenna.sources import OsEntropySource
@@ -448,6 +448,6 @@ def plan_new(dd: DataDir, cfg: Config, overrides: dict, clock: Clock) -> dict:
         return {"ok": False, "code": "bad_request", "text": str(exc)}
     try:
         sid = new_session(dd, new_cfg, clock)
-    except OSError:
+    except (OSError, SessionIdCollision):
         return {"ok": False, "code": "io_error", "text": CODE_TEXT["io_error"]}
     return {"ok": True, "id": sid}
