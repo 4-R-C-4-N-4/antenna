@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -13,18 +14,43 @@ from antenna.config import Config, ConfigError, load_config
 from antenna.store import DataDir, LockBusy, StoreError, chain_errors, read_log
 
 EXIT_OK, EXIT_USAGE, EXIT_VERIFY, EXIT_LLM = 0, 2, 3, 4
+DATA_DIR_ENV = "ANTENNA_DATA_DIR"
+
+WORKFLOW = f"""\
+typical use:
+  antenna list                    sessions in the data directory, with next steps
+  antenna plan new                create a session (prints its id)
+  antenna session run ID          sit: hold through the next slots (stop any time, resume later)
+  antenna analyze                 reports (outcomes only for complete sessions)
+  antenna home                    the same, as a page in your browser
+
+Session IDs can be shortened to any unique ending, e.g. `antenna session run 14b3`.
+Every command works on one data directory: --data-dir PATH, or set
+{DATA_DIR_ENV}=PATH once in your shell profile.
+"""
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="antenna", description="Psychic antenna, Phase 0 measurement")
-    p.add_argument("--data-dir", default="data", help="data directory (default ./data)")
+    p = argparse.ArgumentParser(
+        prog="antenna",
+        description="Psychic antenna, Phase 0 measurement",
+        epilog=WORKFLOW,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument(
+        "--data-dir",
+        default=os.environ.get(DATA_DIR_ENV) or "data",
+        help=f"data directory (default: ${DATA_DIR_ENV}, else ./data)",
+    )
     p.add_argument("--config", default="config.toml", help="config file (default ./config.toml)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    d = sub.add_parser("doctor", help="check Python, Tk, data dir and lock")
+    sub.add_parser("list", help="list sessions with status, progress and the next command to run")
+
+    d = sub.add_parser("doctor", help="check the install, the data dir and its lock")
     d.add_argument("--entropy-check", action="store_true", help="informational OS-entropy balance check")
 
-    plan = sub.add_parser("plan", help="plans")
+    plan = sub.add_parser("plan", help="create a pre-registered session: plan new")
     plan_sub = plan.add_subparsers(dest="plan_cmd", required=True)
     pn = plan_sub.add_parser("new", help="create a pre-registered session")
     pn.add_argument("--hi", type=int)
@@ -35,7 +61,7 @@ def _parser() -> argparse.ArgumentParser:
     pn.add_argument("--rate", type=int, help="bits per second")
     pn.add_argument("--max-lateness-ms", type=int, help="per-sample timing tolerance (< 1000/rate)")
 
-    sess = sub.add_parser("session", help="sessions")
+    sess = sub.add_parser("session", help="sit through a session: session run ID")
     sess_sub = sess.add_subparsers(dest="session_cmd", required=True)
     sr = sess_sub.add_parser("run", help="run one sitting (browser page, or this terminal with --ui term)")
     sr.add_argument("session_id")
@@ -43,7 +69,7 @@ def _parser() -> argparse.ArgumentParser:
     sr.add_argument("--port", type=int, default=0, help="web: loopback port (default: any free port)")
     sr.add_argument("--no-browser", action="store_true", help="web: print the URL instead of opening a browser")
 
-    an = sub.add_parser("analyze", help="reports")
+    an = sub.add_parser("analyze", help="reports (outcomes only once a session is complete)")
     an.add_argument("session_ids", nargs="*")
     an.add_argument("--peek", action="store_true", help="show outcomes of incomplete sessions (recorded)")
 
@@ -65,6 +91,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        _parser().print_help()
+        return EXIT_USAGE
     args = _parser().parse_args(argv)
     try:
         cfg = load_config(Path(args.config))
@@ -75,6 +105,13 @@ def main(argv: list[str] | None = None) -> int:
     clock = SystemClock()
     if args.cmd == "doctor":
         return cmd_doctor(dd, args.entropy_check)
+    if args.cmd == "list" and not dd.root.exists():
+        # Listing never creates a data directory as a side effect.
+        try:
+            return cmd_list(dd)
+        except OSError as exc:
+            ui_term.err(f"I/O error: {exc.strerror or exc}")
+            return EXIT_VERIFY
     try:
         from antenna.store import mkdirs_durable
 
@@ -94,6 +131,16 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
+    if args.cmd == "list":
+        return cmd_list(dd)
+    try:
+        if getattr(args, "session_id", None):
+            args.session_id = resolve_session_id(dd, args.session_id)
+        if getattr(args, "session_ids", None):
+            args.session_ids = [resolve_session_id(dd, s) for s in args.session_ids]
+    except _UnknownSession as exc:
+        ui_term.err(str(exc))
+        return EXIT_USAGE
     if args.cmd == "plan":
         return cmd_plan_new(args, cfg, dd, clock)
     if args.cmd == "session":
@@ -111,7 +158,103 @@ def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
     return EXIT_USAGE
 
 
+# --- session ids ----------------------------------------------------------------
+
+
+class _UnknownSession(Exception):
+    pass
+
+
+def resolve_session_id(dd: DataDir, given: str) -> str:
+    """Exact id, else the one listed id ending with (or starting with) ``given``."""
+    from antenna.home_core import _all_ids
+
+    ids = _all_ids(dd)
+    if given in ids:
+        return given
+    matches = [s for s in ids if s.endswith(given)] or [s for s in ids if s.startswith(given)]
+    if len(matches) == 1:
+        return matches[0]
+    where = dd.root.resolve()
+    if matches:
+        raise _UnknownSession(f"{given!r} matches {len(matches)} sessions: {', '.join(matches)}")
+    raise _UnknownSession(f"no session {given!r} in {where}; run `antenna list` to see the sessions there")
+
+
 # --- commands -----------------------------------------------------------------
+
+
+_NEXT_STEP = {
+    "planned": "antenna session run {id}",
+    "in progress": "antenna session run {id}",
+    "needs recovery": "antenna session run {id}  (recovers first)",
+    "torn": "antenna recover {id}",
+    "complete": "antenna analyze {id}",
+    "failed": "antenna verify-log {id}",
+    "missing": "antenna verify-log {id}",
+}
+
+
+def cmd_list(dd: DataDir) -> int:
+    """Sessions in this data directory. Shows only blind-safe fields (section 22.4)."""
+    from antenna.home_core import session_list
+
+    root = dd.root.resolve()
+    listing = session_list(dd)
+    rows = listing["rows"]
+    ui_term.info(f"data: {root}")
+    if listing["banner"]:
+        ui_term.err("the checkpoint log is damaged; run `antenna verify-log`, then `antenna recover --checkpoints`")
+    if not rows:
+        ui_term.info("no sessions here.")
+        others = _find_data_dirs(dd)
+        if others:
+            ui_term.info("sessions found in:")
+            for path, count in others:
+                ui_term.info(f"  {path}  ({count} session{'s' if count != 1 else ''})")
+            ui_term.info(f"use one with --data-dir PATH, or export {DATA_DIR_ENV}=PATH")
+        else:
+            ui_term.info("create one with: antenna plan new")
+        return EXIT_OK
+    ui_term.info("")
+    table = [("ID", "STATUS", "HOLDS", "PLANNED", "NEXT")]
+    for r in rows:
+        if "slots" in r:
+            total = r["slots"]["total"]
+            holds = f"{r['attempted']}/{total}" + (f" ({r['aborted']} aborted)" if r["aborted"] else "")
+            planned = r["plan_time"][:10]
+        else:
+            holds = planned = "-"
+        nxt = _NEXT_STEP.get(r["status"], "").format(id=_short_id(r["id"], rows))
+        if r.get("can_start") is False and r["status"] in ("planned", "in progress", "needs recovery"):
+            nxt = "cannot resume here (see `antenna home`)"
+        table.append((r["id"], r["status"], holds, planned, nxt))
+    widths = [max(len(row[i]) for row in table) for i in range(4)]
+    for row in table:
+        ui_term.info("  ".join(c.ljust(w) for c, w in zip(row, widths)) + "  " + row[4])
+    return EXIT_OK
+
+
+def _short_id(sid: str, rows: list[dict]) -> str:
+    """The 4-hex ending when it is unique in this directory, else the full id."""
+    tail = sid.rsplit("-", 1)[-1]
+    return tail if sum(1 for r in rows if r["id"].endswith(tail)) == 1 else sid
+
+
+def _find_data_dirs(dd: DataDir) -> list[tuple[Path, int]]:
+    """Directories near the current one that hold sessions (for the empty-list hint)."""
+    found: dict[Path, int] = {}
+    starts = {dd.root.resolve(), Path.cwd().resolve(), (Path.cwd() / "data").resolve()}
+    for start in starts:
+        for sessions in [start / "sessions", *start.glob("*/sessions"), *start.glob("*/*/sessions")]:
+            try:
+                count = len(DataDir(sessions.parent).session_ids())
+            except OSError:
+                continue
+            if count:
+                found[sessions.parent.resolve()] = count
+    return sorted(found.items())
+
 
 
 def cmd_doctor(dd: DataDir, entropy_check: bool) -> int:
@@ -201,11 +344,14 @@ def cmd_plan_new(args, cfg: Config, dd: DataDir, clock) -> int:
         ui_term.err(str(exc))
         return EXIT_VERIFY
     ui_term.info(sid)
+    ui_term.info(f"  data: {dd.root.resolve()}")
     ui_term.info(
         f"  {cfg.target_hi} HI + {cfg.target_lo} LO + {cfg.baseline} baseline slots, "
         f"{cfg.hold_bits} bits at {cfg.bits_per_second}/s, feedback {cfg.feedback}"
     )
-    ui_term.info(f"  run it with: antenna session run {sid}")
+    tail = sid.rsplit("-", 1)[-1]
+    short = tail if sum(1 for s in dd.session_ids() if s.endswith(tail)) == 1 else sid
+    ui_term.info(f"  run it with: antenna session run {short}")
     return EXIT_OK
 
 

@@ -675,8 +675,21 @@ first hundred holds are tedious, fix hold length and UI before climbing.
   Exit 3 on any failure.
 - `antenna home [--port N] [--no-browser]`: the session home page
   (section 22).
+- `antenna list`: one line per session with the list fields of section
+  22.4 that a terminal needs (id, status, slots attempted of total,
+  aborts, plan date) and the next command to run. Same allowlist as the
+  home list; never shows record values. It never creates a data
+  directory. When the directory holds no sessions, it names nearby
+  directories (the data dir, the working directory and `./data`, two
+  levels down) that do.
+- `antenna` with no arguments prints help with the typical workflow and
+  exits 2.
 
-`--data-dir PATH` is accepted by every command (default `./data`).
+`--data-dir PATH` is accepted by every command (default
+`$ANTENNA_DATA_DIR`, else `./data`). A session id argument may be the full
+id or any ending (or beginning) that matches exactly one listed session;
+otherwise the command exits 2 naming the matches or pointing at
+`antenna list`.
 
 Installation: `uv tool install --python 3.12 .` from the checkout
 (or `pipx install …`) puts an `antenna` command on the PATH; uv also
