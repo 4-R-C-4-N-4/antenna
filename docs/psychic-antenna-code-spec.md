@@ -1568,6 +1568,9 @@ sessions.
   file is removed at attach, as today); only then does the runner thread
   allocate the training id and write `training_start`. A bind failure,
   attach timeout or shutdown before attach leaves no training file.
+- **Paths.** Home resolves the data directory's absolute path once at
+  start and serves `/api/state` from that cached value, so no request
+  path touches the filesystem outside a reservation while a hold samples.
 - **Settings.** `bits_per_second`, `max_lateness_ms` and `input_modes`
   come from the config `[hold]` section, as for plans; the source is
   `os_entropy`. `max_hold_bits` is fixed at 12,000 (10 minutes at the
@@ -1667,7 +1670,9 @@ Esc or **Stop** ends the sitting.
 
 Training logs live in `DATA_DIR/training/<id>.jsonl`, one per sitting.
 `<id>` has the session id format and is allocated under the data lock;
-the file is created exclusively (an existing file is never appended to).
+the file is created exclusively (an existing file is never appended to),
+and the `training/` directory entry and the new file's entry are synced
+to disk (durable directory creation, as for session logs).
 Logs are hash-chained with the canonical encoding and chain rules of
 section 21.6, written with the same `ChainLog` append. They
 have no vault, plan, assignment or checkpoint: nothing in training is
