@@ -18,7 +18,7 @@
   button.target { min-width:6rem; font-size:1.2rem; font-weight:700; letter-spacing:0.04em; }
   button.target[aria-pressed="true"] { border-color:var(--way); color:var(--way); }
   button:disabled { opacity:0.4; cursor:default; }
-  #surface { position:relative; display:grid; place-items:center; touch-action:none; cursor:pointer; }
+  #surface { position:relative; display:grid; place-items:center; touch-action:none; cursor:pointer; outline:none; }
   #meter { position:relative; width:min(7rem, 22vw); height:100%; max-height:70vh; min-height:12rem; }
   #shade, #band, #barfill, #mid { position:absolute; left:0; right:0; }
   #shade { background:var(--shade); }
@@ -44,7 +44,7 @@
     <button id="hi" class="target" type="button" aria-pressed="false">HI</button>
     <button id="lo" class="target" type="button" aria-pressed="false">LO</button>
   </header>
-  <main id="surface">
+  <main id="surface" tabindex="-1">
     <div id="meter" aria-hidden="true">
       <div id="shade"></div><div id="band"></div><div id="barfill"></div><div id="mid"></div>
       <div id="label"></div>
@@ -59,7 +59,7 @@
   </section>
   <footer>
     <button id="felt" type="button" hidden>Felt right</button>
-    <input id="note" maxlength="200" placeholder="what were you doing? (optional)" hidden aria-label="note">
+    <input id="note" maxlength="400" placeholder="what were you doing? (optional)" hidden aria-label="note">
     <button id="save" type="button" hidden>Save</button>
     <button id="stop" type="button">Stop</button>
   </footer>
@@ -81,7 +81,7 @@
   let client = null, ended = false, lost = false;
   let rendered = 0, armed = 0, latest = 0, n = 0;
   let view = null;               // the latest armed/ended view
-  let scale = 40, maxAbs = 0, holding = false;
+  let scale = 40, maxAbs = 0, holding = false, barTarget = null;
   const canHold = () => !ended && !lost && !document.hidden && armed > 0 && rendered === armed
     && view && view.target !== "" && document.activeElement !== $("note");
 
@@ -169,11 +169,12 @@
     $("status").textContent = v.status || "";
     $("hint").textContent = v.target ? "hold space, or press and hold the bar · ↑ / ↓ to switch · esc to stop"
       : "↑ or H for HI, ↓ or L for LO";
-    drawBar(v.target, 0, 0);
+    // Keep the last hold's final position on screen; reset only when the target changes.
+    if (v.target !== barTarget) { barTarget = v.target; drawBar(v.target, 0, 0); }
   }
 
   function renderHolding(v) {
-    if (!holding) { holding = true; scale = 40; maxAbs = 0; $("felt").hidden = true; $("note").hidden = true; $("save").hidden = true; }
+    if (!holding) { holding = true; scale = 40; maxAbs = 0; barTarget = v.target; $("felt").hidden = true; $("note").hidden = true; $("save").hidden = true; }
     rescale(v.n, v.walk);
     drawBar(v.target, v.n, v.walk);
     const towards = v.target === "HI" ? v.walk : -v.walk;
@@ -242,20 +243,26 @@
 
   // --- controls ----------------------------------------------------------------
   const choose = (t) => { if (!holding) send("target", { target: t }); };
-  $("hi").addEventListener("click", () => choose(1));
-  $("lo").addEventListener("click", () => choose(0));
+  // A clicked button keeps focus and would swallow Space: hand focus to the hold surface.
+  const pick = (t) => { choose(t); $("surface").focus({ preventScroll: true }); };
+  $("hi").addEventListener("click", () => pick(1));
+  $("lo").addEventListener("click", () => pick(0));
   $("stop").addEventListener("click", () => send("stop"));
   $("felt").addEventListener("click", () => {
     $("felt").hidden = true; $("note").hidden = false; $("save").hidden = false; $("note").value = ""; $("note").focus();
   });
+  const noteText = () => Array.from($("note").value).slice(0, 200).join("");   // 200 code points
   function saveMark() {
     if (!view || !view.last) return;
-    send("mark", { hold: view.last.seq, note: $("note").value.slice(0, 200) });
+    send("mark", { hold: view.last.seq, note: noteText() });
     $("note").blur(); $("note").hidden = true; $("save").hidden = true;
+    $("surface").focus({ preventScroll: true });
   }
   $("save").addEventListener("click", saveMark);
+  $("note").addEventListener("input", () => { const t = noteText(); if (t !== $("note").value) $("note").value = t; });
   $("note").addEventListener("keydown", (e) => {
     e.stopPropagation();                                   // the note field gets every typing key
+    if (e.isComposing || e.keyCode === 229) return;        // an input method is composing: let it finish
     if (e.key === "Enter") { e.preventDefault(); saveMark(); }
     else if (e.key === "Escape") { e.preventDefault(); $("note").blur(); $("note").hidden = true; $("save").hidden = true; $("felt").hidden = false; }
   });

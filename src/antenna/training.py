@@ -676,7 +676,11 @@ def training_progress(dd: DataDir) -> dict:
     total = Tally()
     seconds = 0.0
     for tid in training_ids(dd):
-        log = read_training(dd, tid)
+        try:
+            log = read_training(dd, tid)
+        except OSError:
+            invalid.append(tid)  # this file cannot be read; the others still count
+            continue
         if not log.valid:
             invalid.append(tid)
             continue

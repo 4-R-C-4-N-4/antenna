@@ -561,7 +561,15 @@ def cmd_train(args, cfg: Config, dd: DataDir, clock) -> int:
     return EXIT_OK
 
 
+def _open_quietly(webbrowser, uri: str) -> None:
+    try:
+        webbrowser.open(uri)
+    except Exception:  # noqa: BLE001 - the printed URL still works
+        pass
+
+
 def _run_web(args, controller, clock, *, training: bool = False) -> str | None:
+    import threading
     import webbrowser
 
     from antenna.runner import Runner
@@ -581,12 +589,13 @@ def _run_web(args, controller, clock, *, training: bool = False) -> str | None:
     fe.attach(runner)
     fe.start()
     try:
-        opened = False
         if not args.no_browser:
-            launch = fe.launch_file()
-            opened = webbrowser.open(launch.as_uri())
-        if opened:
-            ui_term.info("opened the hold page in your browser (Ctrl-C here, or esc on the page, to stop)")
+            # The launcher may block until the browser exits: run it off this
+            # thread so the attach deadline and the sitting never wait on it.
+            uri = fe.launch_file().as_uri()
+            threading.Thread(target=_open_quietly, args=(webbrowser, uri), name="antenna-browser", daemon=True).start()
+            ui_term.info("opening the page in your browser (Ctrl-C here, or esc on the page, to stop); if it does not open:")
+            ui_term.info(f"  {fe.url}")
         else:
             ui_term.info(f"open this in a browser on this machine:\n  {fe.url}")
             ui_term.info(f"over SSH: ssh -L {fe.port}:127.0.0.1:{fe.port} <host>, then open the same URL locally")
@@ -742,7 +751,13 @@ def cmd_verify(ids: list[str], dd: DataDir) -> int:
         from antenna.training import read_training, training_ids
 
         for tid in training_ids(dd):
-            log = read_training(dd, tid)
+            try:
+                log = read_training(dd, tid)
+            except OSError as exc:
+                failed = True
+                ui_term.info(f"training {tid}: FAIL")
+                ui_term.info(f"  cannot read: {exc.strerror or exc}")
+                continue
             if not log.valid:
                 failed = True
                 ui_term.info(f"training {tid}: FAIL")

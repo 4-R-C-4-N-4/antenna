@@ -333,7 +333,9 @@ def test_progress_pools_every_hold_once_and_marks_change_nothing(dd, clock):
     assert tot["hi_bits"] == 30 and tot["lo_bits"] == 50
     assert tot["hi"] == a.matches / 30 and tot["lo"] == b.matches / 50
     assert [m["note"] for m in after["marks"]] == ["felt it"]
-    assert "rate" not in after["marks"][0] or True
+    (m,) = after["marks"]
+    assert m["target"] == "LO" and m["n"] == 50 and m["share"] == b.matches / 50
+    assert set(m) == {"id", "at", "target", "n", "share", "note"}  # a listing, no aggregate
 
 
 def test_training_stays_out_of_sessions_and_measured_totals(dd, clock, capsys):
@@ -589,3 +591,81 @@ def test_every_element_a_page_script_uses_exists(page):
         ids = set(re.findall(r'id="([^"]+)"', html))
         used = set(re.findall(r'\$\("([^"]+)"\)', html))
         assert used <= ids, sorted(used - ids)
+
+
+def test_silence_or_overflow_during_a_hold_closes_and_keeps_the_bits(dd):
+    for trigger in ("silence", "overflow"):
+        sub = DataDir(dd.root / trigger)
+        c, r, rec, t = run_training(sub, liveness_s=0.3)
+        armed = rec.wait_for(lambda v: v.phase == "armed")
+        r.post("target", 1, armed.seq)
+        armed = rec.wait_for(lambda v: v.phase == "armed" and v.target == "HI")
+        r.post("press", "key", armed.seq)
+        rec.wait_for(lambda v: v.phase == "holding" and v.n >= 2)
+        if trigger == "overflow":
+            r.overflow = True
+            r.post("alive")
+        t.join(5)
+        assert r.end_reason == "window_closed", trigger
+        holds = recs(sub, c, "training_hold")
+        assert len(holds) == 1 and holds[0]["end"] == "window_closed" and holds[0]["n_bits"] >= 2
+        assert recs(sub, c, "training_end")[0]["reason"] == "window_closed"
+
+
+def test_one_unreadable_training_log_does_not_hide_the_others(dd, clock, monkeypatch, capsys):
+    import antenna.training as training_mod
+
+    a = make(dd, clock, seed=1)
+    hold(a, clock, 10)
+    a.stop("user_stop")
+    clock.advance_ms(2000)
+    b = make(dd, clock, seed=2)
+    hold(b, clock, 12)
+    b.stop("user_stop")
+    real = training_mod.read_training
+
+    def failing(dd_, tid):
+        if tid == a.tid:
+            raise PermissionError(13, "denied")
+        return real(dd_, tid)
+
+    monkeypatch.setattr(training_mod, "read_training", failing)
+    data = training_progress(dd)
+    assert [s["id"] for s in data["sittings"]] == [b.tid] and data["invalid"] == [a.tid]
+    assert home_core.progress_report(dd)["ok"] is True
+    assert cli.main(["--data-dir", str(dd.root), "verify-log"]) == cli.EXIT_VERIFY
+    out = capsys.readouterr().out
+    assert f"training {a.tid}: FAIL" in out and f"training {b.tid}: ok" in out
+
+
+def test_training_input_endpoint_validates_over_http(dd, clock):
+    import http.client
+
+    from antenna.web import TRAINING_MAX_BODY, WebFrontEnd
+
+    fe = WebFrontEnd(0, training=True)
+    posted = []
+    fe.runner = type("R", (), {"post": lambda self, *a: posted.append(a)})()
+    fe.client_id = "client"
+    fe.start()
+    try:
+        def post(body, raw=None):
+            conn = http.client.HTTPConnection("127.0.0.1", fe.port, timeout=5)
+            data = raw if raw is not None else json.dumps(body).encode()
+            conn.request("POST", "/input", body=data, headers={
+                "Host": fe.host, "Origin": fe.origin, "X-Antenna-Token": fe.token,
+                "X-Antenna-Client": "client", "Content-Type": "application/json"})
+            return conn.getresponse().status
+
+        assert post({"n": 1, "kind": "target", "input": None, "seq": 0, "target": 1}) == 204
+        assert post({"n": True, "kind": "target", "input": None, "seq": 0, "target": 1}) == 400
+        assert post({"n": 2, "kind": "target", "input": None, "seq": False, "target": 1}) == 400
+        assert post({"n": 2, "kind": "mark", "input": None, "seq": 0, "hold": 1, "note": "x" * 201}) == 400
+        assert post({"n": 2, "kind": "next", "input": None, "seq": 0}) == 400
+        # 200 code points, each JSON-escaped to six bytes, still fits the body limit
+        big = json.dumps({"n": 2, "kind": "mark", "input": None, "seq": 0, "hold": 1, "note": "\u00e9" * 200})
+        assert "\\u00e9" in big and len(big) <= TRAINING_MAX_BODY and post(None, big.encode()) == 204
+        assert post(None, b" " * (TRAINING_MAX_BODY + 1)) == 413
+        assert posted == [("target", 1, 0), ("mark", (1, "\u00e9" * 200), 0)]
+    finally:
+        fe.close()

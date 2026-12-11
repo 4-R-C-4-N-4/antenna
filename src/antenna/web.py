@@ -306,7 +306,8 @@ class WebFrontEnd:
                         or (kind == "next" and inp is None and not fe.training)
                     )
                 )
-                if fe.training and not valid and inp is None and isinstance(n, int) and isinstance(seq, int):
+                ints = all(isinstance(x, int) and not isinstance(x, bool) for x in (n, seq))
+                if fe.training and not valid and inp is None and ints:
                     valid, arg = _training_payload(kind, body)
                 if not valid:
                     return self._send(400)

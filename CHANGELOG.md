@@ -6,6 +6,21 @@ Bump it with every change you install, add an entry here, and reinstall:
 `antenna --version`. Plans record the version that created them
 (`app_version`); resuming does not depend on it.
 
+## 0.4.1 - 2026-12-11
+
+Fixes from codex code review 8 (SHIP after fixes):
+
+- Space starts a hold right after clicking HI or LO (the clicked button no
+  longer keeps focus).
+- One unreadable training log no longer hides the others in Progress or
+  stops `verify-log`.
+- The browser is opened in the background, so a launcher that waits for its
+  browser cannot stall a sitting.
+- Notes: an input method's Enter confirms the candidate instead of saving;
+  the 200-character limit counts characters, not UTF-16 units.
+- The bar keeps the last hold's final position until the next hold or a
+  target change.
+
 ## 0.4.0 - 2026-12-11
 
 - Training mode (spec section 24): `antenna train` and a Train button in

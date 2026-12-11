@@ -85,6 +85,8 @@ layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 | Spec review 12 (v12: practice roadmap, section 23 progress, with code) | BLOCKED (5 medium) | fixed (61b4bdd) |
 | Spec review 13 | BLOCKED (1 new medium: lost/torn sessions shown as unfinished) | fixed (e415364) |
 | Spec review 14 | GREEN with minor fixes | minors applied (0.3.1): Refresh updates Progress, CLI uses the schema-checking checkpoint gate |
+| Spec reviews 15-17 (section 24 training mode) | BLOCKED (6), BLOCKED (1), GREEN with minor fixes | section 24 rewritten, crash boundary, minors applied |
+| Code review 8 (training mode) | SHIP after fixes (4 medium, 4 minor) | fixed (0.4.1): Space after clicking a target, per-file training read errors, browser launch off the sitting path, IME-safe note entry, code-point note limit, final bar kept, strict ints, liveness/overflow/HTTP tests |
 
 Known limitation (documented, not fixed): if a torn-tail repair is itself
 interrupted while writing its audit record *and* the half-written audit
