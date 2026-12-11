@@ -34,6 +34,9 @@
   td, th { text-align:left; padding:0.3rem 0.5rem 0.3rem 0; border-bottom:1px solid #26262b; }
   th { color:var(--faint); font-weight:400; }
   .verdict { color:var(--word); font-size:1.15rem; margin:1rem 0; }
+  .score { color:var(--word); font-size:1.6rem; margin:1.25rem 0 0.25rem; }
+  details { margin:1.5rem 0; }
+  summary { cursor:pointer; color:var(--word); }
   pre { white-space:pre-wrap; background:#16161a; padding:0.75rem; border-radius:0.25rem; color:var(--word); }
   .row { display:flex; gap:0.75rem; flex-wrap:wrap; margin-top:1rem; }
 
@@ -64,12 +67,12 @@
      round tells you to push the stream <b style="color:var(--hi)">HI</b> (more ones) or
      <b style="color:var(--lo)">LO</b> (more zeros). Hold Space, or press and hold the screen, for 5 seconds
      and will it in that direction.</p>
-  <p>A run is 20 holds, 10 HI and 10 LO in a shuffled order, about 3 minutes in all. At the end the HI holds
-     are compared with the LO holds using a permutation test. If nothing is there, the page says so. That is the
-     usual result, and it's a fine one.</p>
+  <p>A run is 20 holds, 10 HI and 10 LO in a shuffled order, about 3 minutes in all. At the end you see what
+     share of the bits went the way you asked, and whether that's more than luck would give. Usually it isn't,
+     and the page says so. That's a fine result.</p>
   <label><input type="checkbox" id="opt-trace" checked> Show the stream while holding (a random walk: up for a 1,
     down for a 0)</label>
-  <label><input type="checkbox" id="opt-feedback" checked> Show my score after each hold</label>
+  <label><input type="checkbox" id="opt-feedback" checked> Show how each hold went</label>
   <div class="row"><button class="primary" id="start">Start a run</button></div>
   <div id="history"></div>
   <h2>What this is, and isn't</h2>
@@ -201,10 +204,10 @@
     if (completed) {
       const hits = target === 1 ? ones : n - ones;
       $("status").textContent = opts.feedback
-        ? `sealed · ${ones} ones of ${n} · ${hits} with you`
-        : "sealed";
+        ? `${hits} of ${n} bits went your way`
+        : "done";
     } else {
-      $("status").textContent = (reason === "release" ? "released early" : "focus lost") + " · slot used";
+      $("status").textContent = (reason === "release" ? "released early" : "window lost focus") + ", so this hold doesn't count";
     }
     $("hint").textContent = idx + 1 < slots.length ? "release, then enter or Next" : "release, then enter for results";
     $("next").textContent = idx + 1 < slots.length ? "Next" : "Results";
@@ -287,19 +290,6 @@
     return x >= 0 ? r : 2 - r;
   }
   const twoSidedP = (z) => erfc(Math.abs(z) / Math.SQRT2);
-  function permutationP(hiFr, loFr, draws) {
-    const all = hiFr.concat(loFr), nh = hiFr.length, mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
-    const d = Math.abs(mean(hiFr) - mean(loFr));
-    let ge = 0;
-    const a = all.slice();
-    for (let k = 0; k < draws; k++) {
-      for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
-      let sh = 0; for (let i = 0; i < nh; i++) sh += a[i];
-      const dd = Math.abs(sh / nh - (sum(a) - sh) / (a.length - nh));
-      if (dd >= d - 1e-12) ge++;
-    }
-    return (1 + ge) / (1 + draws);
-  }
   const sum = (a) => a.reduce((x, y) => x + y, 0);
   const pct = (x) => (100 * x).toFixed(1) + "%";
   const fmtP = (p) => p < 0.001 ? "< 0.001" : p.toFixed(3);
@@ -318,44 +308,44 @@
   }
 
   function verdict(p) {
-    if (!(p >= 0)) return "Not enough completed holds to test.";
-    if (p < 0.01) return "Unusual: a difference this large turns up by chance less than 1 time in 100. One run still proves nothing. Do several more runs and see whether it holds up.";
-    if (p < 0.05) return "Suggestive, but chance produces a result like this about 1 run in 20. Run it again.";
-    return "Consistent with chance. That's the expected result, and most people get it. The stream didn't separate by intention here.";
+    if (!(p >= 0)) return "Not enough finished holds to say anything.";
+    if (p < 0.01) return "That's unusual: luck does this less than 1 time in 100. One run proves nothing, though. Try a few more.";
+    if (p < 0.05) return "A little above luck, but luck does this about 1 run in 20. Try again and see if it holds.";
+    return "That's what luck looks like. Most runs land here.";
   }
 
   function finish() {
     const s = summarize(results);
-    let p = NaN, d = NaN;
-    if (s.hi.length >= 2 && s.lo.length >= 2) {
-      const hiFr = s.hi.map((r) => r.ones / r.n), loFr = s.lo.map((r) => r.ones / r.n);
-      d = sum(hiFr) / hiFr.length - sum(loFr) / loFr.length;
-      p = permutationP(hiFr, loFr, 10000);
-    }
+    const enough = s.hi.length >= 1 && s.lo.length >= 1;
+    const p = enough ? s.pz : NaN;
     saveRun({ at: new Date().toISOString(), hiOnes: s.hiOnes, hiN: s.hiN, loOnes: s.loOnes, loN: s.loN, p: p, aborted: s.aborted });
     phase = "idle";
     document.body.className = "";
-    const share = `antenna: HI holds ${pct(s.hiOnes / s.hiN)} ones, LO holds ${pct(s.loOnes / s.loN)} ones `
-      + `(${s.n} bits), separation p = ${fmtP(p)}. ${p < 0.05 ? "Hmm." : "Consistent with chance."} Try it: ${location.href.split("#")[0]}`;
+    const share = `antenna: ${pct(s.rate)} of my bits went the way I asked (luck gives 50%). Try it: ${location.href.split("#")[0]}`;
     const el = $("results");
     el.hidden = false;
     el.innerHTML = "";
-    const h = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; el.appendChild(e); return e; };
+    const h = (tag, text, cls, parent) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; (parent || el).appendChild(e); return e; };
     h("h1", "your run");
+    if (s.n) {
+      h("p", `${pct(s.rate)} of your bits went the way you asked.`, "score");
+      h("p", `Luck alone gives about 50%. In a run this size it usually lands between ${pct(0.5 - s.half)} and ${pct(0.5 + s.half)}.`, "faint");
+    }
     h("p", verdict(p), "verdict");
-    const t = h("table");
+    const more = h("details");
+    h("summary", "the numbers", null, more);
+    const t = h("table", null, null, more);
     const rows = [
-      ["", "ones", "bits", "ones %"],
-      ["HI holds (" + s.hi.length + ")", s.hiOnes, s.hiN, s.hiN ? pct(s.hiOnes / s.hiN) : "n/a"],
-      ["LO holds (" + s.lo.length + ")", s.loOnes, s.loN, s.loN ? pct(s.loOnes / s.loN) : "n/a"],
+      ["you asked for", "holds", "ones", "zeros", "went your way"],
+      ["HI (more ones)", s.hi.length, s.hiOnes, s.hiN - s.hiOnes, s.hiN ? pct(s.hiOnes / s.hiN) : "n/a"],
+      ["LO (more zeros)", s.lo.length, s.loOnes, s.loN - s.loOnes, s.loN ? pct((s.loN - s.loOnes) / s.loN) : "n/a"],
     ];
     rows.forEach((r, i) => { const tr = t.insertRow(); r.forEach((c) => { const cell = document.createElement(i ? "td" : "th"); cell.textContent = c; tr.appendChild(cell); }); });
-    h("p", `HI − LO separation: ${isNaN(d) ? "n/a" : (100 * d).toFixed(2) + " points"}; permutation p = ${isNaN(p) ? "n/a" : fmtP(p)} `
-      + "(10,000 relabellings of your completed holds).");
-    h("p", `Bits that went your way: ${s.hits} of ${s.n} (${pct(s.rate)}, 95% interval ±${(100 * s.half).toFixed(1)} points; `
-      + `chance is 50%). Holds released early or interrupted: ${s.aborted}.`, "faint");
-    h("p", "With 2,000 bits, a run can only detect a lean of roughly 3 percentage points or more. Real effects claimed in the "
-      + "literature are far smaller, which is why the actual experiment pools many sessions.", "faint");
+    h("p", `In all, ${s.hits} of ${s.n} bits went your way. How often luck alone lands this far from 50%, either way: `
+      + `p = ${isNaN(p) ? "n/a" : fmtP(p)}.`, null, more);
+    if (s.aborted) h("p", `${s.aborted} hold${s.aborted > 1 ? "s were" : " was"} released early or interrupted and ${s.aborted > 1 ? "aren't" : "isn't"} counted.`, null, more);
+    h("p", "One run is small: it can only notice a lean of about 3 points or more. The effects people claim are far smaller, "
+      + "which is why the real experiment pools many sessions.", "faint", more);
     h("h2", "share");
     h("pre", share);
     const row = h("div", null, "row");
@@ -380,11 +370,13 @@
     const hiO = sum(runs.map((r) => r.hiOnes)), hiN = sum(runs.map((r) => r.hiN));
     const loO = sum(runs.map((r) => r.loOnes)), loN = sum(runs.map((r) => r.loN));
     const n = hiN + loN, hits = hiO + loN - loO, z = n ? (hits - n / 2) / Math.sqrt(n / 4) : NaN;
-    const h2 = document.createElement("h2"); h2.textContent = "your runs in this browser"; el.appendChild(h2);
+    const h2 = document.createElement("h2"); h2.textContent = "your runs so far (this browser)"; el.appendChild(h2);
     const p = document.createElement("p");
-    p.textContent = `${runs.length} run${runs.length > 1 ? "s" : ""}, ${n} bits. HI ${pct(hiO / hiN)} ones, LO ${pct(loO / loN)} ones; `
-      + `${pct(hits / n)} went your way (z = ${z.toFixed(2)}, p = ${fmtP(twoSidedP(z))}). Pooling runs you chose to keep is exploratory.`;
+    p.textContent = `${runs.length} run${runs.length > 1 ? "s" : ""}: ${pct(hits / n)} of ${n} bits went your way (luck gives 50%).`;
     el.appendChild(p);
+    const note = document.createElement("p"); note.className = "faint";
+    note.textContent = `p = ${fmtP(twoSidedP(z))}. You choose which runs to keep, so treat this as a rough guide, not a result.`;
+    el.appendChild(note);
     const clr = document.createElement("button"); clr.textContent = "Forget these runs";
     clr.addEventListener("click", () => { store.removeItem("antenna-demo-runs"); renderHistory(); });
     el.appendChild(clr);
