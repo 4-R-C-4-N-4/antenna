@@ -249,14 +249,81 @@ def test_shortcuts_count_endings_and_beginnings_together(dd, clock, capsys):
 
 
 def test_unreadable_config_location_is_a_config_error(tmp_path, monkeypatch, capsys):
-    real_exists = Path.exists
+    import os
 
-    def exists(self, *args, **kwargs):
-        if self.name == "config.toml":
-            raise PermissionError("denied")
-        return real_exists(self, *args, **kwargs)
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if Path(path).name == "config.toml":
+            raise PermissionError(13, "denied", str(path))
+        return real_stat(path, *args, **kwargs)
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(Path, "exists", exists)
+    monkeypatch.setattr(os, "stat", stat)
     assert cli.main(["--data-dir", str(tmp_path / "d"), "list"]) == cli.EXIT_USAGE
     assert "config" in capsys.readouterr().err
+    assert cli.main(["--data-dir", str(tmp_path / "d"), "--config", str(tmp_path / "x" / "config.toml"), "list"]) == cli.EXIT_USAGE
+
+
+def test_uninspectable_data_root_is_an_io_error(tmp_path, monkeypatch, capsys):
+    import os
+
+    root = tmp_path / "locked"
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if Path(path) == root:
+            raise PermissionError(13, "denied", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    assert cli.main(["--data-dir", str(root), "--config", str(tmp_path / "none.toml"), "progress"]) == cli.EXIT_VERIFY
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_lost_or_torn_finished_sessions_need_attention_not_unfinished(dd, clock):
+    lost = _finished(dd, clock, 20)
+    torn = _finished(dd, clock, 21)
+    kept = _finished(dd, clock, 22)
+    dd.public_path(lost).unlink()
+    data = dd.public_path(torn).read_bytes()
+    dd.public_path(torn).write_bytes(data[:-1])  # lose the final newline
+    result = progress(dd, [lost, torn, kept])
+    assert [r["id"] for r in result["sessions"]] == [kept]
+    assert result["unfinished"] == 0 and result["unreadable"] == 2
+
+
+def test_shared_checkpoint_read_errors_fail_the_request(dd, clock, monkeypatch):
+    import pytest
+
+    import antenna.progress as progress_mod
+
+    sid = _finished(dd, clock, 23)
+
+    def failing(dd_, sid_):
+        raise OSError(5, "I/O error", str(dd_.checkpoints_path))
+
+    monkeypatch.setattr(progress_mod, "verify_session", failing)
+    with pytest.raises(OSError):
+        progress(dd, [sid])
+
+
+def test_minutes_include_holds_released_early(dd, clock):
+    src = DeterministicSource(24)
+    sid = make_session(dd, clock, src, hi=2, lo=2, baseline=0, hold_bits=200, rate=20)
+    c = controller(dd, sid, src, clock)
+    c.start_sitting()
+    c.show_next()
+    c.press("pointer")
+    for _ in range(190):  # 190 of 200 bits, then an early release
+        clock.set_ns(c.next_wakeup_ns())
+        c.tick()
+    c.release("pointer")
+    while not c.finished:
+        complete_hold(c, clock)
+        clock.advance_ms(500)
+    (row,) = progress(dd, [sid])["sessions"]
+    public = read_log(dd.public_path(sid)).good_records
+    sampled = sum(r["n_bits"] for r in public if r["type"] in ("hold", "aborted"))
+    assert row["aborted"] == 1 and sampled > 3 * 200
+    assert row["minutes"] == round(sampled / 20 / 60, 1) == 0.7  # 30 s completed + 9.5 s released early

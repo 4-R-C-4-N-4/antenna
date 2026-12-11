@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import math
 
+from pathlib import Path
+
 from antenna.analysis import load_session
-from antenna.store import DataDir, read_log
-from antenna.verify import verify_session
+from antenna.store import DataDir, chain_errors, read_log
+from antenna.verify import latest_checkpoint, verify_session
 
 LUCK_LEVEL = 0.95
 EXACT_UP_TO = 5000  # bits; beyond this the normal approximation is used
@@ -59,9 +61,25 @@ def _tally(rows: list[dict]) -> dict | None:
     return out
 
 
-def _is_complete(dd: DataDir, sid: str) -> bool:
+def _public_status(dd: DataDir, sid: str, checkpoints) -> str:
+    """``complete``, ``unfinished`` or ``attention`` from public records alone.
+
+    A missing, torn or broken public log, or one that no longer extends its
+    latest checkpoint, needs attention rather than counting as unfinished."""
     log = read_log(dd.public_path(sid))
-    return log.exists and any(r.get("type") == "session_end" for r in log.good_records)
+    if not log.exists or log.torn is not None or not log.good_records or chain_errors(log, sid):
+        return "attention"
+    ck = latest_checkpoint(checkpoints, sid) if checkpoints.exists else None
+    if ck is not None:
+        s, recs = ck["public"]["seq"], log.good_records
+        if s >= len(recs) or recs[s]["hash"] != ck["public"]["hash"]:
+            return "attention"
+    return "complete" if any(r.get("type") == "session_end" for r in log.good_records) else "unfinished"
+
+
+def _shared(dd: DataDir, exc: OSError) -> bool:
+    name = getattr(exc, "filename", None)
+    return name is not None and Path(name) == dd.checkpoints_path
 
 
 def progress(dd: DataDir, session_ids: list[str]) -> dict:
@@ -76,13 +94,20 @@ def progress(dd: DataDir, session_ids: list[str]) -> dict:
     sessions: list[dict] = []
     unfinished = 0
     unreadable = 0
+    checkpoints = read_log(dd.checkpoints_path)  # shared: an I/O error here fails the request
     for sid in sorted(session_ids):
         try:
-            if not _is_complete(dd, sid):
+            status = _public_status(dd, sid, checkpoints)
+            if status == "unfinished":
                 unfinished += 1
                 continue
+            if status == "attention":
+                unreadable += 1
+                continue
             chk = verify_session(dd, sid)
-        except OSError:
+        except OSError as exc:
+            if _shared(dd, exc):
+                raise
             unreadable += 1
             continue
         if chk.errors or chk.needs or not chk.public.exists:
@@ -108,7 +133,8 @@ def progress(dd: DataDir, session_ids: list[str]) -> dict:
             notes.append("peeked")
         if sd.recovered:
             notes.append("repaired")
-        seconds = sum(h["n_bits"] for h in sd.holds) / settings["bits_per_second"]
+        # Time spent holding includes holds that were released early.
+        seconds = sum(h["n_bits"] for h in sd.holds + sd.aborted) / settings["bits_per_second"]
         sessions.append(
             {
                 "id": sid,
@@ -211,6 +237,8 @@ def text_lines(data: dict, short_id) -> list[str]:
                 f"  Luck alone usually lands between {_pct(tot['luck'][0], 2)} and {_pct(tot['luck'][1], 2)} "
                 f"for this many bits: {verdict(tot['rate'], tot['luck'])}."
             )
+        out.append("")
+        out.append(f"Luck ranges are exact up to {EXACT_UP_TO:,} bits and a normal approximation above.")
         if data["totals"]["practice"]:
             out.append("")
             out.append("Practice sessions showed results as you went, so they are totalled separately.")

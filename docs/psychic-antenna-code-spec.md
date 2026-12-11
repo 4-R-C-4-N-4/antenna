@@ -82,10 +82,12 @@ web and terminal hold front ends, vault plus hash-chained JSONL logs with
 checkpoints, `doctor`, `plan new`, `session run`, `analyze`, `calibrate`,
 `verify-log` and `recover`.
 
-In scope for v1 overall: Phases 0-4 (section 18) — measurement,
-calibration with mental modes and sham, codebook speller, LLM-prior speller
-with narrator, holistic-vs-explicit comparison, and LLM-proposed features
-under the freeze rule.
+In scope now: Phase 0 and the practice phases 1-2 of section 18 (one
+data home, `list`, `progress`, quick plans, then practice depth). The
+research tracks — calibration with mental modes and sham, codebook
+speller, LLM-prior speller with narrator, holistic-vs-explicit comparison,
+and LLM-proposed features under the freeze rule — stay designed in
+sections 9-12 and are optional later work, each with its own spec review.
 
 Out of scope for v1: ambient mode, hardware RNG driver (interface stub
 only), UDP/shared-memory sources, fine-tuning, multi-user, cloud sync,
@@ -544,13 +546,16 @@ Commands across v1 (Phase 0 subset in section 21.1):
 
 ```text
 antenna doctor
-antenna plan new
+antenna plan new [--quick]                  # --quick: practice Phase 1
 antenna session run <session-id>
+antenna list                                # practice Phase 1
+antenna progress                            # practice Phase 1 (section 23)
+antenna home
 antenna analyze [session-id...] [--peek]
-antenna analyze --held-out-from DATE        # Phase 1
+antenna analyze --held-out-from DATE        # research: calibration track
 antenna calibrate --until DATE
-antenna spell <plan>                        # Phase 2+
-antenna features propose|freeze|evaluate    # Phase 4
+antenna spell <plan>                        # research: speller tracks
+antenna features propose|freeze|evaluate    # research: holistic track
 antenna verify-log [session-id...]
 antenna recover <session-id> | --checkpoints
 antenna export <session-id> --csv           # practice Phase 2
@@ -711,7 +716,11 @@ Read-only commands (`list`, `progress`, `verify-log`, `analyze` without
 `--peek`) never create the data directory or write a record. When the
 directory is absent they report an empty result without locking. Inside an
 existing directory they take the data lock like every command, which may
-create the empty `.lock` file; that file carries no data.
+create the empty `.lock` file; that file carries no data. An absent
+directory reads as empty without a lock; a writer creating it at that
+moment is not serialized against the read, which can at worst report a
+session as needing attention. A data directory that exists but cannot be
+inspected is an I/O error (exit 3).
 - `antenna` with no arguments prints help with the typical workflow and
   exits 2. `antenna --version` (`-V`) prints the version and the install
   location; `doctor` prints the same first. The version has one source,
@@ -1474,22 +1483,27 @@ and wants to see how they go. Progress is a read-only view over
 verifies cleanly (no errors, no pending recovery). Completion is read from
 the public log (`session_end`) before any verification; unfinished
 sessions are counted and never verified for scores or scored, so viewing
-progress never peeks and never writes. A session whose files cannot be
-read, or that fails verification, is counted under "need attention" and
-the other rows still show; other I/O errors fail the request (CLI exit 3,
-home 500). While the checkpoint log is damaged, progress is refused (CLI
+progress never peeks and never writes. Before treating a session as
+unfinished, its public log alone is checked: a missing, torn or broken
+public log, or one that no longer extends its latest checkpoint, counts
+under "need attention", not "unfinished". A session whose own files cannot
+be read, or that fails verification, also counts under "need attention"
+and the other rows still show. I/O errors on shared files (the checkpoint
+log, the sessions directory) fail the request (CLI exit 3, home 500). While the checkpoint log is damaged, progress is refused (CLI
 exit 3; home 409 `checkpoints_damaged`).
 
 Per finished session:
 
 - date (UTC date of `session_end`), id, completed target holds, hold
-  length in seconds, aborts, minutes of holding;
+  length in seconds, aborts, minutes of holding (sampled bits of completed
+  and aborted holds over the rate);
 - **your way**: matches / target bits, where a match is a one on a HI
   hold and a zero on a LO hold (baseline holds are excluded);
 - **luck range**: the central 95% range of the share of matches under a
   fair coin: exact Binomial(bits, ½) 2.5% and 97.5% quantiles divided by
   bits up to 5,000 bits, and the normal approximation
-  `0.5 ± 1.96·sqrt(0.25 / bits)` above that, always within 0-100%;
+  `0.5 ± 1.96·sqrt(0.25 / bits)` above that, always within 0-100%; both
+  views say so in a footnote;
 - **kind**: `measured` for `feedback none`, `practice` for `feedback
   delayed`; notes `peeked` and `repaired` when the analysis label would be
   exploratory for those reasons;

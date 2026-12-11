@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,13 +80,18 @@ _LATER_SECTIONS = {"speller", "llm"}
 
 def load_config(path: Path | None) -> Config:
     cfg = Config()
+    if path is None:
+        return cfg.validate()
     try:
-        if path is None or not path.exists():
-            return cfg.validate()
-        if not path.is_file():
-            raise ConfigError(f"{path}: not a file")
+        # os.stat, not Path.exists: newer Pythons hide permission errors there,
+        # which would silently fall back to defaults.
+        st = os.stat(path)
+    except FileNotFoundError:
+        return cfg.validate()
     except OSError as exc:
         raise ConfigError(f"{path}: cannot check config ({type(exc).__name__}: {exc})") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise ConfigError(f"{path}: not a file")
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:

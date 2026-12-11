@@ -39,10 +39,12 @@ def default_config(data_dir: str) -> Path:
     """./config.toml when present, else config.toml in the data directory."""
     local = Path("config.toml")
     try:
-        found = local.exists()
+        os.stat(local)  # not Path.exists: newer Pythons hide permission errors there
+    except FileNotFoundError:
+        return Path(data_dir) / "config.toml"
     except OSError as exc:
         raise ConfigError(f"{local}: cannot check config ({type(exc).__name__}: {exc})") from exc
-    return local if found else Path(data_dir) / "config.toml"
+    return local
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -128,18 +130,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "doctor":
         return cmd_doctor(dd, args.entropy_check)
     read_only = args.cmd in ("list", "progress", "verify-log") or (args.cmd == "analyze" and not args.peek)
-    if read_only and not dd.root.exists():
-        # Reading never creates a data directory; with no directory there is
-        # nothing to lock against. Inside an existing one, readers take the
-        # lock like everyone else (which may create the empty .lock file).
-        try:
-            return _dispatch(args, cfg, dd, clock)
-        except OSError as exc:
-            ui_term.err(f"I/O error: {exc.strerror or exc}")
-            return EXIT_VERIFY
     try:
         from antenna.store import mkdirs_durable
 
+        if read_only:
+            try:
+                os.stat(dd.root)
+            except FileNotFoundError:
+                # Reading never creates a data directory; an absent one reads
+                # as empty. Inside an existing one, readers take the lock like
+                # everyone else (which may create the empty .lock file).
+                return _dispatch(args, cfg, dd, clock)
         mkdirs_durable(dd.root)
         with dd.lock():
             return _dispatch(args, cfg, dd, clock)
@@ -409,7 +410,9 @@ def cmd_plan_new(args, cfg: Config, dd: DataDir, clock) -> int:
         f"  {cfg.target_hi} HI + {cfg.target_lo} LO + {cfg.baseline} baseline slots, "
         f"{cfg.hold_bits} bits at {cfg.bits_per_second}/s, feedback {cfg.feedback}"
     )
-    short = _short_id(sid, [{"id": s} for s in dd.session_ids()])
+    from antenna.home_core import _all_ids
+
+    short = _short_id(sid, [{"id": s} for s in _all_ids(dd)])
     ui_term.info(f"  run it with: antenna session run {short}")
     return EXIT_OK
 
