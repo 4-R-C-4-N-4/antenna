@@ -1603,8 +1603,9 @@ sessions.
   more (no retry, no `training_end`) and the page shows the fixed failure
   text. The log keeps whatever reached the disk; the reader treats it
   under 24.3.
-- **Lost bits.** Bits of a hold in progress are lost only if the process
-  dies before or during that hold's append.
+- **Lost bits.** Bits of a hold are lost only if the process dies before
+  or during that hold's append, or the append fails before the record
+  reaches the disk (then nothing more is written, as above).
 
 ### 24.2 Events and views
 
@@ -1628,7 +1629,7 @@ disconnect.
 unchanged and still never carries bits or tallies.
 
 - `armed`: target (or none yet), the last hold's result (`seq`,
-  `matches`, `n`, `end`, marked or not) and the sitting so far (bits,
+  `matches`, `n`, `end`, and the saved note if it was marked) and the sitting so far (bits,
   matches, and the same for HI and LO), so the result and the **Felt
   right** control stay visible while the next hold is armed. The page
   acknowledges it after painting (as today).
@@ -1667,7 +1668,8 @@ Esc or **Stop** ends the sitting.
 Training logs live in `DATA_DIR/training/<id>.jsonl`, one per sitting.
 `<id>` has the session id format and is allocated under the data lock;
 the file is created exclusively (an existing file is never appended to).
-Logs are hash-chained with the canonical encoding of section 21.2. They
+Logs are hash-chained with the canonical encoding and chain rules of
+section 21.6, written with the same `ChainLog` append. They
 have no vault, plan, assignment or checkpoint: nothing in training is
 sealed. Records carry the common fields `v`, `type`, `session` (the
 training id), `seq`, `prev_hash`, `at`, `hash`.
@@ -1692,10 +1694,19 @@ do not apply) checks every complete line:
 - a mark points to an earlier hold that has no earlier mark;
 - `training_end`'s `holds`, `bits` and `matches` equal the holds before it.
 
-Results: **invalid** (any complete line fails: excluded from Progress,
-`verify-log` exit 3), or **valid** with optional warnings: **torn tail**
-(bytes after the last newline are ignored), **ended without close** (no
-`training_end`), **empty** (no complete line; contributes nothing).
+**Crash boundary.** A power loss during an append can leave the final
+line newline-terminated but incomplete (the newline reached the disk
+before the rest of the record). So the **last** complete line, and only
+the last, is treated like a torn tail when it fails to parse, chain or
+pass its schema: it is ignored with the warning **damaged last record**,
+and every record before it still counts. A failing line anywhere else
+makes the log invalid.
+
+Results: **invalid** (a complete line other than the last fails:
+excluded from Progress, `verify-log` exit 3), or **valid** with optional
+warnings: **torn tail** (bytes after the last newline are ignored),
+**damaged last record** (above), **ended without close** (no
+`training_end`), **empty** (no usable record; contributes nothing).
 Warnings do not change the exit code.
 
 `verify-log` without ids also verifies every log in `training/`, printed
@@ -1709,6 +1720,8 @@ the training directory is invisible to them.
 `antenna progress` and home's Progress add a **Training** section, read
 through 24.3 and kept apart from the measured and practice reads:
 
+- an empty log (no `training_start`) is listed only by id with its
+  warning, without a dated row;
 - per sitting: date (UTC date of `training_start`), holds, minutes of
   holding (sampled bits over the rate), bits, share your way, its luck
   range (section 23 formula), and HI and LO shares separately; any
@@ -1746,8 +1759,10 @@ ignored; a failed append stops all writes. Views: one holding view per
 bit with `n` and `walk` matching the bits, the final bit's view before
 the armed view; measured views unchanged. Web: target and mark payload
 validation (types, range, 200 code points, unencodable text, body
-limit). Storage: each reader rule, the three warnings, exclusive
-creation. Progress: totals and HI/LO splits equal the logs, adding a mark
+limit). Storage: each reader rule, the four warnings, exclusive
+creation; an interrupted final append (a newline-terminated partial
+record) after a durable hold leaves that earlier hold counted in
+Progress. Progress: totals and HI/LO splits equal the logs, adding a mark
 changes no total, training kept out of measured and practice totals and
 out of `list`/`analyze`. Home: `/api/train` handoff, busy, banner and
 shutdown paths; no file left after bind failure or attach timeout. A
