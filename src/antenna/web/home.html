@@ -115,6 +115,15 @@
   const frag = location.hash.slice(1);
   if (frag) { sessionStorage.setItem(KEY, frag); history.replaceState(null, "", location.pathname); }
   const token = sessionStorage.getItem(KEY);
+  window.addEventListener("hashchange", () => {
+    // A newly printed URL pasted into this tab (home restarted on the same
+    // port) changes only the fragment: adopt its token and reload.
+    const fresh = location.hash.slice(1);
+    if (!fresh) return;
+    sessionStorage.setItem(KEY, fresh);
+    history.replaceState(null, "", location.pathname);
+    location.reload();
+  });
 
   function say(text, kind) {
     const m = $("msg");

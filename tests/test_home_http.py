@@ -1240,6 +1240,36 @@ def test_checkpoint_read_error_is_request_level(local_home, dd, monkeypatch):
     assert _local_request(local_home, "GET", "/api/sessions")[:2] == (500, {"code": "io_error"})
 
 
+def test_sessions_directory_scan_error_is_request_level(local_home, dd, monkeypatch):
+    # Path.glob suppresses scan errors; an unreadable sessions/ must not list as empty.
+    from antenna import store
+
+    scandir = store.os.scandir
+
+    def fail_sessions(path):
+        if str(path) == str(dd.sessions):
+            raise PermissionError("private scan error")
+        return scandir(path)
+
+    monkeypatch.setattr(store.os, "scandir", fail_sessions)
+    assert _local_request(local_home, "GET", "/api/sessions")[:2] == (500, {"code": "io_error"})
+
+
+def test_verify_vault_read_error_is_request_level(local_home, dd, monkeypatch):
+    from pathlib import Path
+
+    sid = plan_session(dd)
+    read = Path.read_bytes
+
+    def fail_vault(path):
+        if path == dd.vault_path(sid):
+            raise OSError("private vault read error")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_vault)
+    assert _local_request(local_home, "POST", "/api/verify", {"sessions": [sid]})[:2] == (500, {"code": "io_error"})
+
+
 def test_recover_vault_read_error_is_request_level(local_home, dd, monkeypatch):
     from pathlib import Path
 
@@ -1482,6 +1512,48 @@ setImmediate(async () => {
   await get("refresh").handlers.click();
   assert.equal(get("new").disabled, false);
   assert.equal(get("plan").hidden, true);
+});
+"""
+    subprocess.run([node, "-"], input="\n".join((harness, script, scenario)), text=True, check=True, timeout=5)
+
+
+def test_pasted_url_with_new_token_replaces_old_token():
+    import shutil
+    import subprocess
+
+    from antenna.home import _home_page_bytes
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to run the home page script")
+    script = _home_page_bytes().decode().split("<script>", 1)[1].split("</script>", 1)[0]
+    harness = r"""
+const assert = require("node:assert/strict");
+const elements = new Map();
+const get = (id) => {
+  if (!elements.has(id)) {
+    elements.set(id, {hidden: true, elements: [], handlers: {},
+      addEventListener(name, callback) { this.handlers[name] = callback; }});
+  }
+  return elements.get(id);
+};
+globalThis.document = {getElementById: get, querySelectorAll: () => []};
+const store = {"antenna-home-token": "old-token"};
+globalThis.sessionStorage = {getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; }};
+let reloads = 0;
+globalThis.location = {hash: "", pathname: "/", reload() { reloads++; }};
+globalThis.history = {replaceState(_s, _t, url) { location.hash = ""; }};
+const windowHandlers = {};
+globalThis.window = {addEventListener(name, cb) { windowHandlers[name] = cb; }};
+globalThis.fetch = async () => ({status: 200, json: async () => ({banner: null, rows: []})});
+"""
+    scenario = r"""
+setImmediate(() => {
+  location.hash = "#new-token";
+  windowHandlers.hashchange();
+  assert.equal(store["antenna-home-token"], "new-token");
+  assert.equal(location.hash, "");
+  assert.equal(reloads, 1);
 });
 """
     subprocess.run([node, "-"], input="\n".join((harness, script, scenario)), text=True, check=True, timeout=5)

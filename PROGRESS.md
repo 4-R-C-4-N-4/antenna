@@ -74,6 +74,9 @@ layout (the spec now lists them); they keep `engine.py` and `store.py` small.
 | Spec review 9 | BLOCKED (2 new) | fixed diagnostics for ineligible reports, `/sit` on a session that recovery completes (c22aece) |
 | Spec review 10 | BLOCKED (2 new) | pooled report built from fixed codes; checkpoint preflight before `/api/plans` (66843c3) |
 | Spec review 11 | GREEN with minor fixes | minors applied: per-row I/O failures, failure after handoff, caveat in every report, `location.assign` |
+| Code review 5 (session home) | NOT READY (12 defects) | fixed on home-fix-a/b (03100b9, 51afcbe, 850f30a) |
+| Code review 6 | NOT READY (5 partial, 5 new) | fixed on home-fix-c/d, merged |
+| Code review 7 | SHIP after fixes (1 medium, 1 partial, 1 minor) | fixed: token refresh on pasted URL (`hashchange`), sessions-dir scan and Verify read errors return 500, peek second-pass quarantine test |
 
 Known limitation (documented, not fixed): if a torn-tail repair is itself
 interrupted while writing its audit record *and* the half-written audit
@@ -123,7 +126,8 @@ runner/peek I/O failures, session ID collision retry) and home-fix-d (in-flight
 responses drained on close, authentication before framing checks, schema
 validated before reserving, request-level read errors as 500, banner closes the
 plan form, blindness tests over real partial records). The subprocess tests no
-longer force unbuffered output. 304 tests pass locally. Awaiting code review 7.
+longer force unbuffered output. Code review 7 reported SHIP after fixes; its
+fixes are applied with regression tests, and 308 tests pass locally.
 
 A real macOS diagnostic (Actions run 48670749442) proved the startup stall is a
 35-second reverse-DNS lookup in `HTTPServer.server_bind`/`socket.getfqdn`, not
@@ -134,8 +138,8 @@ macOS ENOTCONN when closing a stream already closed by the server.
 The wheel was built and installed non-editably in a fresh venv outside the
 checkout; `doctor`, packaged home page lookup, and Chromium plan/start/two completed
 holds/return/report/quit all passed. The resulting scratch logs verify. None of
-these smoke-test holds count toward real Phase 0 acceptance. Not cleared until a
-follow-up review reports SHIP and three-platform CI passes.
+these smoke-test holds count toward real Phase 0 acceptance. Session home is
+cleared for use once three-platform CI passes on the review 7 fixes.
 
 The public demo is live at https://4-r-c-4-n-4.github.io/antenna/ and is linked
 from the main site's games section.

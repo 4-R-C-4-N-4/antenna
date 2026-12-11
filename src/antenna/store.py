@@ -235,6 +235,17 @@ class ChainLog:
         return rec
 
 
+def _jsonl_stems(directory: Path) -> list[str]:
+    """Stems of ``*.jsonl`` entries. A missing directory is empty; any other
+    scan error propagates (``Path.glob`` would silently yield nothing)."""
+    try:
+        with os.scandir(directory) as it:
+            names = [e.name for e in it]
+    except FileNotFoundError:
+        return []
+    return sorted(n[: -len(".jsonl")] for n in names if n.endswith(".jsonl") and len(n) > len(".jsonl"))
+
+
 class DataDir:
     """Paths under the data directory and the only file-writing helpers."""
 
@@ -279,15 +290,14 @@ class DataDir:
         return DataLock(self.lock_path)
 
     def session_ids(self) -> list[str]:
-        if not self.sessions.exists():
-            return []
-        return sorted(p.stem for p in self.sessions.glob("*.jsonl"))
+        return _jsonl_stems(self.sessions)
 
     def orphan_vaults(self) -> list[str]:
-        if not self.vault_dir.exists():
+        vaults = _jsonl_stems(self.vault_dir)
+        if not vaults:
             return []
         public = set(self.session_ids())
-        return sorted(p.stem for p in self.vault_dir.glob("*.jsonl") if p.stem not in public)
+        return [s for s in vaults if s not in public]
 
     # --- writers used by recovery, calibration and doctor only ------------
 

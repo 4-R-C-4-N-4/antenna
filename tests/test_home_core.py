@@ -610,6 +610,43 @@ def test_peek_failed_reverification_gives_failed_after_peek(dd, clock, monkeypat
     _no_leaks(result)
 
 
+def test_peek_quarantine_fault_on_second_pass_gives_failed_after_peek(dd, clock, monkeypatch):
+    """Review 7 minor: a real quarantine diagnostic on peek's re-verification."""
+    from antenna.canonical import sha256_hex
+
+    src = DeterministicSource(0)
+    sid = make_session(dd, clock, src, hi=2, lo=2, baseline=1)
+    c = controller(dd, sid, src, clock)
+    c.start_sitting()
+    complete_hold(c, clock)
+    c.stop("user_stop")
+    assert verify_session(dd, sid).clean
+
+    import antenna.analysis as analysis_mod
+
+    orig_append_checkpoint = analysis_mod.append_checkpoint
+    planted = []
+
+    def quarantine_after(dd_, sid_, clock_):
+        rec = orig_append_checkpoint(dd_, sid_, clock_)
+        score = read_log(dd_.vault_path(sid_)).lines[-1][:-1]
+        q = dd_.quarantine_path(sid_, "vault", 0, sha256_hex(score))
+        dd_.write_atomic(q, score, exclusive=True)
+        planted.append(q.name)
+        return rec
+
+    monkeypatch.setattr(analysis_mod, "append_checkpoint", quarantine_after)
+    result = home_core.report_one(dd, sid, True, sid, clock)
+    assert planted and any(planted[0] in e for e in verify_session(dd, sid).errors)
+    assert result == {
+        "ok": False,
+        "code": "failed_after_peek",
+        "text": home_core.CODE_TEXT["failed_after_peek"],
+    }
+    assert planted[0] not in repr(result)
+    _no_leaks(result)
+
+
 # --- reports: pooled ---------------------------------------------------------
 
 

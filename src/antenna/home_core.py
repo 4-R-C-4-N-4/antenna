@@ -292,10 +292,8 @@ def session_list(dd: DataDir) -> dict:
 
 
 def _verify_code(dd: DataDir, sid: str) -> str:
-    try:
-        chk = verify_session(dd, sid)
-    except OSError:
-        return "io_error"
+    # A read error is request-level: it reaches the 500 handler (section 22.5).
+    chk = verify_session(dd, sid)
     if not chk.public.exists:
         return "missing_log"
     if chk.errors:
