@@ -1544,135 +1544,214 @@ Measured sessions (sections 21-23) are blind tests. **Training** is a
 separate mode for learning: the person picks HI or LO, holds for as long
 as they like, and watches the raw bits move a bar while they hold, so they
 can notice what success feels like and repeat it. Training is never
-blind and never confirmatory. It shares the hold engine, bit source,
-timing rules and append-only logging, and keeps its own files and totals
-so it can never mix with measured sessions.
+blind and never confirmatory. It shares the hold machine, bit source,
+timing rules, canonical encoding and append-only chained logs, and keeps
+its own files, reader and totals so it can never mix with measured
+sessions.
 
-### 24.1 Sitting
+### 24.1 Sitting and lifecycle
 
 - `antenna train [--port N] [--no-browser]` runs one training sitting in
-  the browser (web front end only; no terminal UI yet). Home offers the
-  same as **Train** (`POST /api/train`, body `{}`), using the sitting
-  handoff of section 22.6 unchanged: one reservation, one listener, the
-  same tokens, liveness, return link and shutdown rules.
-- Each sitting is one new training log (24.3). It takes the data lock
-  for its whole duration, like `session run`.
-- **Target.** Before a hold the page shows the current target, HI or LO.
-  The person sets it with buttons or keys (Up/H for HI, Down/L for LO).
-  The first hold of a sitting needs an explicit choice; afterwards the
-  choice stays until changed. Changing it renders a new armed view; as in
-  section 21.4, a press starts a hold only if it was made with the
-  current armed view (the current target) on screen.
-- **Length.** A hold samples on the absolute schedule of section 21.4 for
-  as long as the input stays down. It ends on release, focus loss, window
-  close, a timing fault, or the safety limit of `max_hold_bits` (12,000
-  bits: 10 minutes at the default 20 bits/s). Every ending is normal in
-  training: the hold is written with its `end` reason and every bit it
-  sampled. A hold that ends before its first bit is read writes nothing.
-- No file I/O happens while a hold is sampling (section 21.4); the hold
-  record is written when it ends. Bits of a hold in progress when the
-  process dies are lost; that is the only way a sampled bit can go
-  unrecorded.
+  the browser (web front end only). The CLI holds the data lock from
+  `cli.main` for the whole command. Home offers the same as **Train**
+  (`POST /api/train`, body `{}`), which home runs under its own process
+  lock and the same `sitting` reservation as `/sit`, through the same
+  handoff, supervision, final writes and listener close (section 22.6).
+  Home's preflight for Train is separate from `/sit`'s: there is no
+  session id, recovery or checkpoint step.
+- `/api/train` replies like `/sit`: 200 `{ok: true, url}`; 409
+  `{code: "busy"}`, `{code: "shutting_down"}` or, while the checkpoint
+  banner is active, `{code: "not_eligible"}` (Train obeys the banner like
+  every action except Verify); 500 `{code: "bind_failed"}` or
+  `{code: "io_error"}`.
+- **Order.** Bind the listener; wait for the page to attach (the launch
+  file is removed at attach, as today); only then does the runner thread
+  allocate the training id and write `training_start`. A bind failure,
+  attach timeout or shutdown before attach leaves no training file.
+- **Settings.** `bits_per_second`, `max_lateness_ms` and `input_modes`
+  come from the config `[hold]` section, as for plans; the source is
+  `os_entropy`. `max_hold_bits` is fixed at 12,000 (10 minutes at the
+  default 20 bits/s), a safety stop, not a session length.
+- **Target.** The armed view shows the current target, HI or LO, set with
+  buttons or keys (Up or H for HI, Down or L for LO). The first hold of a
+  sitting needs an explicit choice; the choice then stays until changed.
+  A target change is accepted only between holds; it renders a new armed
+  view. A press starts a hold only if the page had painted the current
+  armed view (section 21.4: the press carries the last acknowledged view
+  sequence and it must equal the armed sequence), and the hold's target is
+  fixed at that accepted press.
+- **Hold.** The training controller wraps `HoldMachine` and `InputState`
+  (section 21.4 rules unchanged: events queued before a deadline are
+  processed before the read, bit 0 is read at the first tick after the
+  press, no file I/O while sampling). A hold samples for as long as its
+  input stays down and ends with one `end` reason:
+  `release`, `focus_lost`, `timing` (a late bit, including a late final
+  bit at the limit), `limit` (bit 12,000 read on time), `user_stop` (Stop
+  during a hold), `window_closed` (page closed, stream lost, liveness
+  expiry, queue overflow or process shutdown) or `source_error` (an
+  entropy read failed; the bits read before it are kept).
+- **Seal path.** Every ending goes through one path: leave sampling, then
+  write one `training_hold` with every bit sampled, if there was at least
+  one; then, for `user_stop`, `window_closed` and `source_error`, write
+  `training_end` (`user_stop`, `window_closed` or `failed`); then render.
+  A hold that ends before its first bit writes nothing. After a hold that
+  does not end the sitting, the runner renders a new armed view (a fresh
+  sequence; a fresh press is needed, and a key held through a focus loss
+  must be released first, as today). Stop between holds writes
+  `training_end(user_stop)`.
+- **Write failures.** If an append fails, the controller writes nothing
+  more (no retry, no `training_end`) and the page shows the fixed failure
+  text. The log keeps whatever reached the disk; the reader treats it
+  under 24.3.
+- **Lost bits.** Bits of a hold in progress are lost only if the process
+  dies before or during that hold's append.
 
-### 24.2 Live feedback
+### 24.2 Events and views
 
-While holding, the page receives one view per sampled bit with:
-`target`, `n` (bits so far) and `walk` (ones minus zeros so far, the
-raw running tally; no averaging, smoothing or windowing).
+**Events** (`/input`, same token, client, origin and ordering checks as
+section 21.9). Training adds two kinds, validated in the web layer before
+anything is queued (invalid shape: 400):
 
-- **The bar** is vertical and centred: it rises one step for every 1 and
-  falls one step for every 0, starting from the middle at each press.
-  The half of the bar that is "your way" (up for HI, down for LO) is
-  shaded, and the bar is drawn in the accent colour while it is on that
-  side.
-- **The luck band** is drawn around the middle at `±1.96·sqrt(n)` steps,
-  the range a fair coin's tally usually stays within after `n` bits. It
-  widens as the hold goes on.
-- **Scale.** Half the bar's height is `max(40, 1.25·max|walk|,
-  1.25·1.96·sqrt(n))` steps over the hold so far; it only grows during a
-  hold and resets at the next press, so the bar never moves unless bits
-  arrive.
-- **Numbers** under the bar: tally relative to the target (`+14 your
-  way`), bits so far, and the share that went your way.
+- `target` with `target` 0 or 1 (an integer);
+- `mark` with `hold` (an integer: the `seq` of the hold the page is
+  showing) and `note` (a string of at most 200 Unicode code points that
+  encodes as UTF-8; empty allowed). The training request body limit is
+  4,096 bytes.
 
-After a hold the page shows `matches of n went your way (share)`, and the
-sitting so far: share over all its bits, and over HI and LO holds
-separately.
+On the runner thread a target change during a hold, a mark during a
+hold, a mark for any hold other than the latest written one, and a
+second mark of a hold are ignored without a write. Expected races are
+answered 204 like any accepted event, so the page never treats them as a
+disconnect.
 
-**Felt right.** After a hold the person may mark it once (button or key
-M) and add a short note (at most 200 characters, may be empty), for
-example what they were doing. A mark is a `mark` record after the hold.
-Notes are free text and are rendered as text only.
+**Views** are training views, separate from the measured `View`, which is
+unchanged and still never carries bits or tallies.
 
-Esc or **Stop** ends the sitting (`training_end`); the page then shows
-the return link.
+- `armed`: target (or none yet), the last hold's result (`seq`,
+  `matches`, `n`, `end`, marked or not) and the sitting so far (bits,
+  matches, and the same for HI and LO), so the result and the **Felt
+  right** control stay visible while the next hold is armed. The page
+  acknowledges it after painting (as today).
+- `holding`: `target`, `n` (bits so far) and `walk` (ones minus zeros so
+  far, the raw running tally; no averaging, smoothing or windowing). One
+  is sent for every bit, including the bit that ended the hold (it is
+  queued before the armed view that follows). Holding views are not
+  acknowledged.
+- `ended`: the sitting is over (saved, closed or failed), with the
+  return link. All views go through the one SSE stream in order; the
+  existing heartbeat and lost-stream handling are unchanged.
 
-### 24.3 Storage
+**The bar.** Vertical and centred: it rises one step for every 1 and
+falls one step for every 0, from the middle at each press. The "your way"
+half (up for HI, down for LO) is shaded, and the bar takes the accent
+colour while it is on that side. Half the bar's height is `max(40,
+1.25·max|walk|, 1.25·1.96·sqrt(n))` steps over the hold so far; it only
+grows during a hold and resets at the next press, so the bar moves only
+when a bit arrives. **The luck band** is a reference at the current `n`:
+`±1.96·sqrt(n)` steps, the range a fair coin's tally usually stays within
+after exactly `n` bits; it widens as the hold goes on. Under the bar:
+the tally relative to the target (`+14 your way`), the bits so far and
+the share that went your way.
 
-Training logs live in `DATA_DIR/training/<id>.jsonl`, one per sitting,
-`<id>` in the session id format. They are hash-chained like session logs
-(section 21.2, same canonical encoding and `ChainLog`), with no vault, no
-plan, no assignment and no checkpoints: nothing in training is sealed,
-and it is exploratory by definition. Records (all with the common fields
-`v`, `type`, `session`, `seq`, `prev_hash`, `at`, `hash`):
+**Felt right.** In the armed view after a hold, a button (or key M)
+opens a note field (optional, at most 200 characters) and sends `mark`
+for that hold. While the note field has focus it receives all typing
+keys; Space, Enter, Esc and the target keys act on the sitting only when
+it does not. Notes are rendered as text only (`textContent`), on the
+sitting page and in home.
+
+Esc or **Stop** ends the sitting.
+
+### 24.3 Storage and verification
+
+Training logs live in `DATA_DIR/training/<id>.jsonl`, one per sitting.
+`<id>` has the session id format and is allocated under the data lock;
+the file is created exclusively (an existing file is never appended to).
+Logs are hash-chained with the canonical encoding of section 21.2. They
+have no vault, plan, assignment or checkpoint: nothing in training is
+sealed. Records carry the common fields `v`, `type`, `session` (the
+training id), `seq`, `prev_hash`, `at`, `hash`.
 
 | type | fields |
 | --- | --- |
 | `training_start` | `app_version`, `ui` (`web`), `settings`: `bits_per_second`, `max_lateness_ms`, `max_hold_bits`, `input_modes`, `source`, `generation` |
-| `training_hold` | `target` (1 HI, 0 LO), `input`, `started_at`, `ended_at`, `end` (`release`, `focus_lost`, `window_closed`, `timing`, `limit`), `n_bits` (1 to `max_hold_bits`), `bits`, `offsets_us`, `max_lateness_us`, `ones`, `matches` |
-| `mark` | `hold` (seq of an earlier `training_hold`, marked at most once), `note` (string, at most 200 characters) |
+| `training_hold` | `target` (1 HI, 0 LO), `input`, `started_at`, `ended_at`, `end` (24.1), `n_bits` (1 to `max_hold_bits`), `bits`, `offsets_us`, `max_lateness_us`, `ones`, `matches` |
+| `mark` | `hold` (seq of an earlier `training_hold`), `note` (string, at most 200 code points) |
 | `training_end` | `reason` (`user_stop`, `window_closed`, `failed`), `holds`, `bits`, `matches` |
 
-Verification (`verify-log` checks training logs too, reported as
-`training <id>`): chain; record schemas; `bits` length equals `n_bits`;
-`ones` and `matches` equal what `bits` and `target` give; one offset per
-bit, non-negative and strictly increasing; marks point to an earlier,
-unmarked hold; nothing after `training_end`. A log without
-`training_end` (the process died) or with a torn tail still verifies its
-complete prefix and is reported as "ended without close" or "torn
-tail"; its complete holds still count. There is no recovery command for
-training logs: a new sitting always starts a new file.
+**One reader** (used by `verify-log` and Progress; separate from
+`verify_session`, whose vault, checkpoint and completed-hold timing rules
+do not apply) checks every complete line:
 
-`list` and the home session list show measured sessions only. Training
-logs never appear in `analyze`, `calibrate` or pooled reports.
+- the chain (canonical lines, `seq`, `prev_hash`, `hash`, `session`);
+- the first record is the only `training_start`; nothing follows
+  `training_end`;
+- record schemas; `bits` length equals `n_bits`; `ones` and `matches`
+  equal what `bits` and `target` give; one offset per bit, non-negative
+  and strictly increasing (no lateness bound: a `timing` end is valid);
+- a mark points to an earlier hold that has no earlier mark;
+- `training_end`'s `holds`, `bits` and `matches` equal the holds before it.
+
+Results: **invalid** (any complete line fails: excluded from Progress,
+`verify-log` exit 3), or **valid** with optional warnings: **torn tail**
+(bytes after the last newline are ignored), **ended without close** (no
+`training_end`), **empty** (no complete line; contributes nothing).
+Warnings do not change the exit code.
+
+`verify-log` without ids also verifies every log in `training/`, printed
+as `training <id>: ok` (plus any warning) or `training <id>: <error>`.
+Named ids refer to measured sessions only. `list`, `analyze`, `calibrate`,
+pooled reports and the home session list read measured sessions only;
+the training directory is invisible to them.
 
 ### 24.4 Training in progress
 
-`antenna progress` and home's Progress add a **Training** section, built
-only from training logs that verify (prefix rule above):
+`antenna progress` and home's Progress add a **Training** section, read
+through 24.3 and kept apart from the measured and practice reads:
 
-- per sitting: date, holds, minutes of holding, bits, share your way, its
-  luck range (section 23 formula), and the HI and LO shares separately;
-- totals over all training: share your way with its luck range, and HI
-  and LO separately. Because the person chooses the target, a small bias
-  in the source could look like skill if one target is chosen more
-  often; the split makes that visible.
-- **Every sampled bit counts**, whatever ended the hold. Shares are
-  always pooled over bits (matches / bits), never "holds that ended
-  ahead": with free stopping, the pooled share of a fair coin still
-  centres on 50%, while a count of holds that ended ahead does not.
-- Marked holds are listed (date, target, share of that hold, note),
+- per sitting: date (UTC date of `training_start`), holds, minutes of
+  holding (sampled bits over the rate), bits, share your way, its luck
+  range (section 23 formula), and HI and LO shares separately; any
+  warning shown as a note;
+- totals over all valid training logs: share your way with its luck
+  range, and HI and LO separately. Because the person chooses the
+  target, a small bias in the source could look like skill if one target
+  is chosen more often; the split makes that visible.
+- Every hold in a valid log counts once in every share and total, on
+  the sitting page and in Progress, whatever ended it and whether or not
+  it is marked. Shares are pooled over bits (matches / bits), never
+  "holds that ended ahead". With free stopping the share of one hold is
+  not centred on 50%, but the pooled share over a long run of fair bits
+  still tends to 50%; the luck range is a fixed-bit-count reference.
+- Marked holds are listed (date, target, that hold's share, note),
   newest first, at most 20, under the line "picked after seeing the
-  result, so they say nothing about chance". Their shares are never
-  totalled.
+  result, so they say nothing about chance". The list has no aggregate.
+- A zero-bit share, luck range or unused HI/LO side shows `n/a`.
 
-Training totals are never added to measured or practice totals.
+Training totals are never added to measured or practice totals. While
+the checkpoint log is damaged, Progress (including Training) is refused
+as in section 23.
 
 ### 24.5 Tests
 
-Engine: a hold of any length up to the limit, every `end` reason written
-with its bits, the limit ending a hold, no write while sampling, nothing
-written for a zero-bit hold, a press against a stale target view not
-starting a hold, the first hold refused until a target is chosen.
-Runner/web: per-bit views carry `walk` and `n` that match the bits;
-target and mark events validated (unknown target, over-long note,
-mark before any hold, second mark of a hold); measured sittings' views
-still carry no tallies. Storage: verification catches each field rule,
-counts a crashed log's prefix, and `list`/`analyze` ignore training logs.
-Progress: pooled shares and HI/LO split equal the log, marks listed but
-not totalled, training kept out of measured/practice totals. Home:
-`POST /api/train` handoff, busy and shutdown paths as for `/sit`. A
-real-browser check of the bar.
+Engine and runner: holds of several lengths; each `end` reason written
+once with all its bits (including `user_stop`, `window_closed` from
+close, liveness expiry and overflow, `source_error` with earlier bits,
+`limit`, and a late final bit as `timing`); `training_end` after the
+hold; no write while sampling; nothing for a zero-bit hold; re-arm with a
+fresh sequence after every ending; a press against a stale armed view or
+before a first target choice starts nothing; target changes and marks
+ignored during a hold; mark of a non-latest or already marked hold
+ignored; a failed append stops all writes. Views: one holding view per
+bit with `n` and `walk` matching the bits, the final bit's view before
+the armed view; measured views unchanged. Web: target and mark payload
+validation (types, range, 200 code points, unencodable text, body
+limit). Storage: each reader rule, the three warnings, exclusive
+creation. Progress: totals and HI/LO splits equal the logs, adding a mark
+changes no total, training kept out of measured and practice totals and
+out of `list`/`analyze`. Home: `/api/train` handoff, busy, banner and
+shutdown paths; no file left after bind failure or attach timeout. A
+real-browser check of the bar and of a note containing markup.
 
 ## Appendix A. Deferred designs
 
