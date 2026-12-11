@@ -23,6 +23,7 @@ typical use:
   antenna session run ID          sit: hold through the next slots (stop any time, resume later)
   antenna analyze                 reports (outcomes only for complete sessions)
   antenna home                    the same, as a page in your browser
+  antenna --version               version and install location
 
 Session IDs can be shortened to any unique ending, e.g. `antenna session run 14b3`.
 Every command works on one data directory: --data-dir PATH, or set
@@ -43,6 +44,7 @@ def _parser() -> argparse.ArgumentParser:
         help=f"data directory (default: ${DATA_DIR_ENV}, else ./data)",
     )
     p.add_argument("--config", default="config.toml", help="config file (default ./config.toml)")
+    p.add_argument("-V", "--version", action="version", version=version_text())
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("list", help="list sessions with status, progress and the next command to run")
@@ -158,6 +160,16 @@ def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
     return EXIT_USAGE
 
 
+# --- version ------------------------------------------------------------------
+
+
+def version_text() -> str:
+    """Version plus where this copy is installed, so a stale install is obvious."""
+    import antenna
+
+    return f"antenna {antenna.__version__}\n  installed at {Path(antenna.__file__).resolve().parent}"
+
+
 # --- session ids ----------------------------------------------------------------
 
 
@@ -258,6 +270,7 @@ def _find_data_dirs(dd: DataDir) -> list[tuple[Path, int]]:
 
 
 def cmd_doctor(dd: DataDir, entropy_check: bool) -> int:
+    ui_term.info(version_text())
     ok = True
     py_ok = sys.version_info >= (3, 12)
     ui_term.check_line("python >= 3.12", py_ok, sys.version.split()[0])

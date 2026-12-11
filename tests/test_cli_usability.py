@@ -72,3 +72,30 @@ def test_ambiguous_or_unknown_ids_are_usage_errors(dd, clock, capsys):
     assert a in err and b in err
     assert cli.main(["--data-dir", str(dd.root), "session", "run", "zzzz"]) == cli.EXIT_USAGE
     assert "antenna list" in capsys.readouterr().err
+
+
+def test_version_flag_names_version_and_install_location(capsys):
+    import pytest
+
+    import antenna
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"antenna {antenna.__version__}\n")
+    assert "installed at" in out
+
+
+def test_package_metadata_version_matches_source():
+    from importlib.metadata import PackageNotFoundError, version
+
+    import pytest
+
+    import antenna
+
+    try:
+        installed = version("antenna")
+    except PackageNotFoundError:
+        pytest.skip("antenna is not installed in this environment")
+    assert installed == antenna.__version__

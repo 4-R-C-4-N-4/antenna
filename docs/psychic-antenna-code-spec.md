@@ -683,7 +683,9 @@ first hundred holds are tedious, fix hold length and UI before climbing.
   directories (the data dir, the working directory and `./data`, two
   levels down) that do.
 - `antenna` with no arguments prints help with the typical workflow and
-  exits 2.
+  exits 2. `antenna --version` (`-V`) prints the version and the install
+  location; `doctor` prints the same first. The version has one source,
+  `antenna.__version__`, which plans record as `app_version`.
 
 `--data-dir PATH` is accepted by every command (default
 `$ANTENNA_DATA_DIR`, else `./data`). A session id argument may be the full

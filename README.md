@@ -20,7 +20,10 @@ then a test against chance; not part of the experiment's data).
 
 Requires Python 3.12+. The default sitting UI opens in a browser;
 there is no Tk or separate frontend install. Install the CLI from this
-checkout with `uv tool install --python 3.12 .`.
+checkout with `uv tool install --python 3.12 .`. To update it after pulling,
+run `uv tool install --force --reinstall --python 3.12 .` (without
+`--reinstall` uv may keep the old build) and check `antenna --version`.
+Changes are listed in `CHANGELOG.md`.
 
 ```sh
 antenna list                           # sessions here, their progress and the next command
