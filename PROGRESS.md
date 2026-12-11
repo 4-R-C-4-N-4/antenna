@@ -141,6 +141,11 @@ holds/return/report/quit all passed. The resulting scratch logs verify. None of
 these smoke-test holds count toward real Phase 0 acceptance. Session home is
 cleared for use once three-platform CI passes on the review 7 fixes.
 
+CLI usability: `antenna list` (status, progress and next command per session,
+same allowlist as home), short session IDs (unique ending), `ANTENNA_DATA_DIR`,
+and help with the typical workflow when run without arguments. The Phase 0
+acceptance plans live in `data/phase0-acceptance`, not the default `./data`.
+
 The public demo is live at https://4-r-c-4-n-4.github.io/antenna/ and is linked
 from the main site's games section.
 
