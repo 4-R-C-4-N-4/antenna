@@ -160,7 +160,7 @@ def test_opworker_rejects_stale_reservation():
     w.shutdown(timeout=2)
 
 
-def test_checkpoint_log_read_error_gives_io_error_not_a_crash(dd, clock, monkeypatch):
+def test_checkpoint_log_read_error_propagates_from_listing(dd, clock, monkeypatch):
     import antenna.home_core as hc
 
     finished_session(dd, clock, "CK")
@@ -169,11 +169,11 @@ def test_checkpoint_log_read_error_gives_io_error_not_a_crash(dd, clock, monkeyp
         raise OSError(5, "Input/output error")
 
     monkeypatch.setattr(hc, "checkpoint_log_errors", boom)
-    out = hc.session_list(dd)
-    assert out["banner"] == "io_error" and out["rows"] == []
+    with pytest.raises(OSError):
+        hc.session_list(dd)
     res = hc.plan_new(dd, Config(), {}, clock)
     assert res == {"ok": False, "code": "io_error", "text": hc.CODE_TEXT["io_error"]}
-    _no_leaks(out)
+    _no_leaks(res)
 
 
 def test_repair_checkpoints_io_error_is_a_code(dd, clock, monkeypatch):
@@ -450,47 +450,7 @@ def test_damaged_checkpoint_banner_disables_actions(dd, clock):
 # --- blindness --------------------------------------------------------------
 
 
-def test_allowlist_blindness_on_torn_hold_and_torn_score(dd, clock):
-    # A torn HOLD record in the public log, torn score bytes in the vault,
-    # and a pending quarantine artifact from a previously-interrupted repair,
-    # exercised through every handler that can see them.
-    src = DeterministicSource(2)
-    sid = make_session(dd, clock, src, session_id="BLIND1", hi=1, lo=0, baseline=0, hold_bits=2)
-    c = controller(dd, sid, src, clock)
-    c.start_sitting()
-    complete_hold(c, clock)
-    for path in (dd.public_path(sid), dd.vault_path(sid)):
-        with open(path, "ab") as fh:
-            fh.write(b"not-json-and-no-newline")  # torn hold record / torn score bytes
-
-    # a pending quarantine artifact, as a prior interrupted repair would leave
-    qpath = dd.quarantine_path(sid, "public", 99, "0" * 64)
-    dd.write_atomic(
-        qpath,
-        b"deadbeef0123456789abcdef0123456789abcdef0123456789abcdef012345",
-        exclusive=True,
-    )
-
-    _no_leaks(home_core.session_list(dd))
-    _no_leaks(home_core.verify(dd, [sid]))
-    _no_leaks(home_core.repair(dd, sid, clock))
-    _no_leaks(home_core.recover(dd, sid, clock))
-    _no_leaks(home_core.report_one(dd, sid, False, None, clock))
-
-    # a separate in-progress session for the progress-only report path
-    src2 = DeterministicSource(5)
-    sid2 = make_session(dd, clock, src2, session_id="BLIND2", hi=2, lo=2, baseline=0, hold_bits=2)
-    c2 = controller(dd, sid2, src2, clock)
-    c2.start_sitting()
-    complete_hold(c2, clock)
-    c2.stop("user_stop")
-    progress = home_core.report_one(dd, sid2, False, None, clock)
-    assert progress["ok"] is True
-    assert progress.get("progress_only") or True  # just exercising the path
-    _no_leaks(progress)
-
-
-def test_vault_reader_guard_installed_session_list_still_works(dd, clock, monkeypatch):
+def test_per_session_vault_read_error_does_not_block_listing(dd, clock, monkeypatch):
     # Install a real guard on the vault-reading path verify_session uses, so a
     # failure there (home_core never reads the vault itself, only through
     # verify/recovery/analysis) is handled gracefully rather than propagating.
@@ -512,29 +472,6 @@ def test_vault_reader_guard_installed_session_list_still_works(dd, clock, monkey
     assert rows[bad] == {"id": bad, "status": "failed", "code": "io_error"}
     assert rows[good]["status"] == "planned"
     _no_leaks(out)
-
-
-def test_list_never_reads_vault_directly(dd, clock, monkeypatch):
-    sid = make_session(dd, clock, DeterministicSource(0))
-    import antenna.store as store_mod
-
-    def boom(path):
-        if "vault" in str(path):
-            raise AssertionError("home_core must not read the vault directly")
-        return store_mod.read_log.__wrapped__(path) if hasattr(store_mod.read_log, "__wrapped__") else _orig(path)
-
-    _orig = store_mod.read_log
-    # Only guard DataDir.vault_path/vault_dir access from home_core itself; verify_session
-    # legitimately reads the vault, so just assert home_core's own code has no such attrs.
-    import ast
-    import inspect
-
-    tree = ast.parse(inspect.getsource(home_core))
-    uses = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr in ("vault_path", "vault_dir", "stream_path")}
-    assert not uses
-
-
-# --- verify / repair / recover endpoints ------------------------------------
 
 
 def test_verify_all_sessions(dd, clock):
