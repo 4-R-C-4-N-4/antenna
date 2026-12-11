@@ -666,9 +666,9 @@ def test_lock_and_signals_in_subprocess(tmp_path):
 
     src = str(Path(__file__).resolve().parents[1] / "src")
     data_dir = tmp_path / "data"
-    env = {**os.environ, "PYTHONPATH": src, "PYTHONUNBUFFERED": "1"}
+    env = {**os.environ, "PYTHONPATH": src}
     proc = subprocess.Popen(
-        [sys.executable, "-u", "-m", "antenna", "--data-dir", str(data_dir), "--config", "/nonexistent.toml",
+        [sys.executable, "-m", "antenna", "--data-dir", str(data_dir), "--config", "/nonexistent.toml",
          "home", "--no-browser", "--port", "0"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
     )

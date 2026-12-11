@@ -116,13 +116,18 @@ are applied. Being built in three steps:
 
 272 tests pass locally after merging home-fix-a/home-fix-b and adding cross-layer
 acceptance tests. Codex code review 5 (NOT READY, 12 defects) was followed by review
-6 (NOT READY: remaining partial fixes and five new fault paths). Fixes are in
-progress on home-fix-c (CLI cleanup/exit codes/collisions) and home-fix-d
-(HTTP response draining/validation/page and blindness tests).
+6 (NOT READY: remaining partial fixes and five new fault paths). All review 6
+items are fixed and merged: home-fix-c (browser launch off the shutdown path,
+drain and close under the data lock, URL flushed for piped stdout, exit 3 for
+runner/peek I/O failures, session ID collision retry) and home-fix-d (in-flight
+responses drained on close, authentication before framing checks, schema
+validated before reserving, request-level read errors as 500, banner closes the
+plan form, blindness tests over real partial records). The subprocess tests no
+longer force unbuffered output. 304 tests pass locally. Awaiting code review 7.
 
 A real macOS diagnostic (Actions run 48670749442) proved the startup stall is a
 35-second reverse-DNS lookup in `HTTPServer.server_bind`/`socket.getfqdn`, not
-stdout buffering. home-fix-d will bind numeric loopback without DNS. The new
+stdout buffering. Loopback servers now bind without DNS (a9a8cf2). The new
 full-handoff test now sends heartbeats, and the browser-test helper tolerates
 macOS ENOTCONN when closing a stream already closed by the server.
 

@@ -235,8 +235,8 @@ def test_sigkill_after_shown_then_restart_consumes_slot_once(dd, tmp_path):
 
     # Use an OS-entropy plan (the production controller rejects synthetic plans).
     sid = make_session(dd, SystemClock(), OsEntropySource(), hi=1, lo=1, baseline=0)
-    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), PYTHONUNBUFFERED="1")
-    command = [sys.executable, "-u", "-m", "antenna", "--data-dir", str(dd.root),
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+    command = [sys.executable, "-m", "antenna", "--data-dir", str(dd.root),
                "--config", "/nonexistent.toml", "home", "--no-browser"]
     def launch():
         proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
