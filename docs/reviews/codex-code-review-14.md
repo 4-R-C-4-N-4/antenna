@@ -1,0 +1,3 @@
+**SHIP** for review 13. In-memory checks confirmed both event orders for pointer and Space. The timer cues “release now” without drawing bits. An owning release at or after 5,000 ms commits once, and a 4,999 ms release or control blur draws nothing.
+
+25 decoder and launcher tests passed, along with the in-memory Home route checks. Playwright and live loopback integration were blocked by the sandbox.

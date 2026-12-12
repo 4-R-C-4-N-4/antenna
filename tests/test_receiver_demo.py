@@ -290,6 +290,7 @@ def test_replay_recomputes_from_saved_trace_never_regenerates_bits():
     "trace.coins[0] = 2;",
     "trace.bits[0] = trace.bits[0].slice(0, 99);",
     "trace.bits[0][0] = 2;",
+    "delete trace.bits[0][1];",
 ])
 def test_replay_rejects_malformed_or_incompatible_traces(mutate):
     out = _run_node_json(_HARNESS + f"""
@@ -307,8 +308,7 @@ def test_replay_rejects_malformed_or_incompatible_traces(mutate):
 
 # --- browser lifecycle / UI (Playwright, real input + controlled clock) ----
 
-playwright_sync_api = pytest.importorskip("playwright.sync_api")
-sync_playwright = playwright_sync_api.sync_playwright
+
 
 # Optional: point RX_CHROMIUM at any chrome/chromium executable to run the
 # browser-dependent tests. Never hardcoded to a machine-specific cache path;
@@ -324,7 +324,7 @@ browser_mark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def browser():
-    with sync_playwright() as p:
+    with pytest.importorskip("playwright.sync_api").sync_playwright() as p:
         b = p.chromium.launch(executable_path=_RX_CHROMIUM)
         yield b
         b.close()
@@ -349,6 +349,87 @@ def _hold_via_space(page, ms=HOLD_MS):
     page.keyboard.down("Space")
     page.clock.run_for(ms)
     page.keyboard.up("Space")
+
+
+@browser_mark
+def test_delayed_timer_release(page):
+    page.click('#start-btn')
+    page.evaluate('() => {window.now = 0; performance.now = () => window.now;}')
+    page.evaluate("""() => {
+        window.stamp = 0;
+        for (const type of ['keydown','keyup']) document.addEventListener(type,
+            e => Object.defineProperty(e, 'timeStamp', {value:window.stamp}), true);
+    }""")
+    for t, expected in [(4999, 1), (9999, 2)]:
+        page.keyboard.down('Space')
+        page.evaluate('(t) => {window.stamp = t; window.now = t + 100;}', t)
+        page.keyboard.up('Space')
+        assert page.inner_text('#question-num') == f'question {expected} of 10'
+
+
+@browser_mark
+def test_timer_first_early_event(page):
+    page.clock.install()
+    page.click('#start-btn')
+    page.evaluate("""() => {
+        window.draws = 0;
+        crypto.getRandomValues = a => {window.draws++; return a;};
+        document.addEventListener('keydown', e => window.startStamp = e.timeStamp, true);
+        document.addEventListener('keyup', e => Object.defineProperty(e, 'timeStamp',
+            {value: window.startStamp + 4999}), true);
+    }""")
+    page.keyboard.down('Space')
+    page.clock.fast_forward(5200)
+    page.keyboard.up('Space')
+    assert page.evaluate('window.draws') == 0
+    assert page.inner_text('#question-num') == 'question 1 of 10'
+
+
+@browser_mark
+def test_pointer_control_blur(page):
+    page.clock.install()
+    page.click('#start-btn')
+    page.locator('#hold-control').hover()
+    page.mouse.down()
+    page.focus('#stop-btn')
+    page.clock.fast_forward(5200)
+    page.mouse.up()
+    assert page.inner_text('#question-num') == 'question 1 of 10'
+
+
+@browser_mark
+def test_pointer_deadline_and_parity(page):
+    page.clock.install()
+    page.click('#start-btn')
+    page.clock.fast_forward(1500)
+    assert page.inner_text('#elapsed-time') == '0.0s'
+    live = []
+    for i in range(10):
+        live.append([page.inner_text('#'+s+'-list') for s in ('hi','lo')])
+        page.locator('#hold-control').hover()
+        page.mouse.down()
+        page.clock.fast_forward(5200)
+        assert 'release now' in page.inner_text('#elapsed-time')
+        if i < 9:
+            assert page.inner_text('#question-num') == f'question {i+1} of 10'
+            page.keyboard.down('Space')
+            page.clock.fast_forward(5100)
+            page.keyboard.up('Space')
+            assert page.inner_text('#question-num') == f'question {i+1} of 10'
+        page.mouse.up()
+        if i < 9:
+            assert page.inner_text('#question-num') == f'question {i+2} of 10'
+    for i in reversed(range(10)):
+        assert live[i] == [page.inner_text('#replay-'+s+'-list') for s in ('hi','lo')]
+        if i:
+            page.click('#replay-back')
+
+
+@browser_mark
+def test_noopener_return(page):
+    page.evaluate('() => {window.close = () => {window.didClose = true;};}')
+    page.click('#home-link')
+    assert page.evaluate('window.didClose')
 
 
 def _complete_round_via_keyboard(page):

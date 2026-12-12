@@ -257,7 +257,7 @@
     }
     for (const row of bits) {
       if (!Array.isArray(row) || row.length !== BITS_PER_HOLD) throw new Error("bad_bits");
-      if (!row.every((b) => b === 0 || b === 1)) throw new Error("bad_bits");
+      if (!Array.from(row).every((b) => b === 0 || b === 1)) throw new Error("bad_bits");
     }
     return true;
   }
@@ -374,16 +374,17 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
   // without touching the question/weights (used by cancel and by the single
   // cleanup paths above). Safe to call with no pending attempt.
   function clearPending() {
-    if (!state || !state.pending) return;
-    clearTimeout(state.pending.timer);
-    state.pending.cancelled = true;
+    if (!state) return;
+    if (state.pending) clearTimeout(state.pending.timer);
+    cancelAnimationFrame(state.tickHandle);
+    state.armedAt = null;
+    $("elapsed-time").textContent = "0.0s";
     state.pending = null;
     state.owner = null;
     $("hold-control").setAttribute("aria-pressed", "false");
   }
 
   function cancelHold() {
-    if (!state || !state.pending) return;
     clearPending();
   }
 
@@ -404,63 +405,46 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
     }
   }
 
-  // One owner, one deadline per attempt (review 10 §2). `pending.deadlineHit`
-  // is set when the timer fires; completion only happens once both the
-  // deadline has been reached AND the owner has released (or the release
-  // arrives after the deadline already fired).
-  function beginPress(owner) {
-    if (!state || state.pending !== null || state.owner !== null) return;
-    if (document.hidden) return;
+  // The timer cues release. Only the owning release can confirm duration.
+  function beginPress(owner, stamp) {
+    if (!state || state.owner !== null || document.hidden) return;
     state.owner = owner;
-    $("hold-control").setAttribute("aria-pressed", "true");
-    const target = state.target;
-    const q = C.presetQ(preset);
-    const side = state.partition.HI.includes(target) ? 1 : 0;
-    const deadline = performance.now() + C.HOLD_MS;
-    const pending = {
-      owner, cancelled: false, released: false, done: false, deadlineHit: false, timer: null, deadline,
-    };
-    const finish = () => {
-      if (pending.cancelled || pending.done) return;
-      pending.done = true;
-      state.owner = null;
-      state.pending = null;
-      try {
-        const bits = C.simulateBits(side, q, (b) => C.cryptoRandInt(b));
-        completeHold(bits);
-      } catch (err) {
-        unavailable("Simulation unavailable");
-      }
-    };
-    pending.finish = finish;
-    pending.timer = setTimeout(() => {
-      pending.deadlineHit = true;
-      if (pending.released) finish();
-      // else: wait for endPress(owner) to call finish once released.
-    }, C.HOLD_MS);
+    holdEl.setAttribute("aria-pressed", "true");
+    armHold();
+    const pending = {deadline: state.armedAt + C.HOLD_MS, releaseAt: stamp + C.HOLD_MS};
     state.pending = pending;
+    function expire(released = false) {
+      if (!state || state.pending !== pending) return;
+      const left = pending.deadline - performance.now();
+      if (!released && left > 0) {
+        pending.timer = setTimeout(expire, Math.ceil(left));
+        return;
+      }
+      if (!released) {
+        cancelAnimationFrame(state.tickHandle);
+        $("elapsed-time").textContent = "5.0s · release now";
+        return; // An earlier release may still be queued behind this timer.
+      }
+      clearPending();
+      try {
+        const side = state.partition.HI.includes(state.target) ? 1 : 0;
+        completeHold(C.simulateBits(side, C.presetQ(preset), C.cryptoRandInt));
+      } catch (_) { unavailable("Simulation unavailable"); }
+    }
+    pending.expire = expire;
+    expire();
   }
 
-  function endPress(owner) {
-    if (!state || !state.pending || state.pending.owner !== owner) return;
-    const pending = state.pending;
-    pending.released = true;
-    if (pending.deadlineHit) {
-      pending.finish();
-    } else {
-      // Early release cancels without consuming randomness; require a fresh press.
-      clearTimeout(pending.timer);
-      pending.cancelled = true;
-      state.pending = null;
-      state.owner = null;
-      $("hold-control").setAttribute("aria-pressed", "false");
-    }
+  function endPress(owner, stamp) {
+    if (!state || state.owner !== owner) return;
+    if (state.pending && stamp >= state.pending.releaseAt) state.pending.expire(true);
+    clearPending();
   }
 
   // Capture loss / blur only cancel the attempt they belong to, never a
   // different, newer attempt (review 10 §2).
   function cancelOwner(owner) {
-    if (!state || !state.pending || state.pending.owner !== owner) return;
+    if (!state || state.owner !== owner) return;
     clearPending();
   }
 
@@ -469,23 +453,24 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
     e.preventDefault();
     const owner = "pointer:" + e.pointerId;
     try { holdEl.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-    beginPress(owner);
+    holdEl.focus({preventScroll: true});
+    beginPress(owner, e.timeStamp);
   });
-  holdEl.addEventListener("pointerup", (e) => endPress("pointer:" + e.pointerId));
+  holdEl.addEventListener("pointerup", (e) => endPress("pointer:" + e.pointerId, e.timeStamp));
   holdEl.addEventListener("pointercancel", (e) => cancelOwner("pointer:" + e.pointerId));
   holdEl.addEventListener("lostpointercapture", (e) => cancelOwner("pointer:" + e.pointerId));
-  holdEl.addEventListener("blur", () => { if (state && state.pending) cancelPending(); });
+  holdEl.addEventListener("blur", cancelHold);
   document.addEventListener("keydown", (e) => {
     if (e.code !== "Space" || e.repeat) return;
     if (document.activeElement !== holdEl) return;
     e.preventDefault();
-    beginPress("key");
+    beginPress("key", e.timeStamp);
   });
   document.addEventListener("keyup", (e) => {
     if (e.code !== "Space") return;
-    endPress("key");
+    endPress("key", e.timeStamp);
   });
-  function cancelPending() { cancelHold(); }
+
   window.addEventListener("blur", cancelHold);
   document.addEventListener("visibilitychange", () => { if (document.hidden) cancelHold(); });
   // Stale callbacks must not survive navigation/back-forward-cache (review 10 §2).
@@ -575,7 +560,6 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
       $("result-view").hidden = true;
       startQuestion();
       holdEl.focus();
-      armHold();
     } catch (err) {
       unavailable("Simulation unavailable");
     }
@@ -595,7 +579,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
       window.close();
       return;
     }
-    window.location.href = "/";
+    window.close();
+    $("home-link").textContent = "Close this tab to return to Home";
   });
 
   window.addEventListener("pageshow", (e) => {
