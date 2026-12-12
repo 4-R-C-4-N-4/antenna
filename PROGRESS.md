@@ -2,7 +2,7 @@
 
 ## Status
 
-[Receiver spec](docs/receiver-spec.md) · [review 18](docs/reviews/codex-review-18.md): GREEN with minor fixes. Draft v2 incorporates the hold lifecycle, Home isolation and replay fixture requirements. R0 simulation only; no receiver implementation or personal model yet.
+[Receiver spec](docs/receiver-spec.md) · [review 18](docs/reviews/codex-review-18.md): GREEN with minor fixes. Draft v2 incorporates the hold lifecycle, Home isolation and replay fixture requirements. Integration branch `receiver-r01` (base `b7e3594`, 378 baseline tests passed locally). R0 page and Home route in separate worktrees; R1 offline contract in review, R2 design only. Next gate: installed demo and pinned candidate checks, not a claim about real performance.
 
 Phase 0 (measurement) uses the loopback browser sitting by default and an
 optional POSIX terminal sitting. Section 21 of spec draft v10 covers the
