@@ -1,9 +1,12 @@
 # antenna
 
-A psychic antenna, built as an honest experiment: a continuously firing
-random source, a press-and-hold to will a bit, and (later) a blind decoder
-with a local LLM prior that tries to recover what you are willing from the
-bits alone. If there is no signal, it says so.
+Antenna tests whether random bits sampled during a hold match the direction
+you were asked to intend. A blind session keeps the results hidden until you
+finish. A match rate near 50% is expected by chance.
+
+**Available in 0.5.0:** live practice, blind measurement, a simulated 32-word
+receiver and offline personal model fitting. The simulation works without
+any logs. The personal model does not drive the simulation.
 
 Try the browser demo: https://4-r-c-4-n-4.github.io/antenna/ (20 holds,
 then a test against chance; not part of the experiment's data).
@@ -26,6 +29,11 @@ then a test against chance; not part of the experiment's data).
 
 See [receiver goals](RECEIVER-GOALS.md), [demo](docs/receiver-spec.md) and [learning contract](docs/receiver-learning.md).
 
+**Next, not shipped:** [blind word rounds](docs/receiver-real.md) will use real
+samples but start with all words equally likely. The first version tests
+recording and scoring, not word prediction. A local language model is a later,
+separate experiment.
+
 ## Phase 0: measurement
 
 Requires Python 3.12+. The default sitting UI opens in a browser;
@@ -41,7 +49,8 @@ antenna plan new --quick               # a blind test session: 60 holds of 5 s
 antenna session run <id>               # sit; stop any time and resume with the same command
 antenna list                           # your sessions and the next command for each
 antenna progress                       # how finished sessions went, plus running totals
-antenna home                           # all of this in a browser page
+antenna home                           # browser dashboard and simulated receiver
+antenna receiver                       # with Home closed: evaluate and fit local candidates
 antenna doctor                         # Python, packaged page, loopback, data dir, lock
 antenna plan new                       # 50 HI + 50 LO + 20 baseline slots, feedback none
 antenna session run <session-id>       # one sitting in your browser; resume with the same command
@@ -74,7 +83,7 @@ for somewhere else; an optional `config.toml` can sit there too). If
 `antenna list` finds nothing, it points at nearby directories that do hold
 sessions. Inside: public logs in
 `sessions/`, the sealed assignments and scores in `vault/`, and
-`checkpoints.jsonl`. Everything is append-only and hash-chained.
+`checkpoints.jsonl`. Session logs and checkpoints are append-only and hash-chained.
 
 ## Tests
 
@@ -82,3 +91,7 @@ sessions. Inside: public logs in
 uv venv --python 3.12 && uv pip install -e '.[dev]'
 .venv/bin/python -m pytest
 ```
+
+The receiver decoder tests use Node.js. To include browser tests, install
+Playwright in the test environment (`uv pip install playwright`) and set
+`RX_CHROMIUM` to the path of a Chromium executable before running pytest.
