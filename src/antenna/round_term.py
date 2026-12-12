@@ -38,12 +38,22 @@ class Reader:
               'Esc pauses and uses this attempt. No word prediction.\r\n')
         if self.down:
             write('RELEASE Space first, then press again.\r\n')
+        draining = True
+        stale_tail = False
         try:
             while not machine.outcome:
                 due = machine.next_wakeup_ns()
                 timeout = None if due is None else max(0, (due-self.clock.monotonic_ns())/1e9)
-                events, self.pending = parse_events(self.pending + self.read(timeout))
+                chunk = self.read(0 if draining else timeout)
+                if draining and not chunk:
+                    draining = False
+                    stale_tail = bool(self.pending)
+                    write('Ready.\r\n')
+                    continue
+                events, self.pending = parse_events(self.pending + chunk)
                 for event in events:
+                    stale = draining or stale_tail
+                    stale_tail = False
                     if event == ('focus', False):
                         machine.focus_out()
                     elif event == ('ctrl_c',):
@@ -58,7 +68,10 @@ class Reader:
                             machine.release('keyboard')
                         elif code == 32 and kind == 1 and not ctrl and not self.down:
                             self.down = True
-                            machine.press('keyboard')
+                            if not stale:
+                                machine.press('keyboard')
+                            else:
+                                write('Release Space and press again.\r\n')
                 before = len(machine.bits)
                 machine.tick()
                 if len(machine.bits) != before and len(machine.bits) % 10 == 0:

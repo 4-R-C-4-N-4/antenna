@@ -31,7 +31,7 @@ def test_round_args():
 def test_abort_partial(event, reason):
     from antenna.round_term import Reader
     clock = FakeClock()
-    chunks = iter([b'\x1b[32;1:1u', event])
+    chunks = iter([b'', b'\x1b[32;1:1u', event])
     reader = Reader(SimpleNamespace(_write=lambda *_: None), clock)
     reader.read = lambda timeout: next(chunks)
     bits, offsets, why = reader('hill', ['hill'], ['moon'], 0, 0)
@@ -39,8 +39,18 @@ def test_abort_partial(event, reason):
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='terminal')
+@pytest.mark.parametrize('stale', [b'\x1b[32;1:1u', b'\x1b[32;1:'])
+def test_pre_cue_press(stale):
+    from antenna.round_term import Reader
+    reader = Reader(SimpleNamespace(_write=lambda *_: None), FakeClock())
+    events = iter([stale, b'', b'' if stale.endswith(b'u') else b'1u', b'\x1b[32;1:3u', b'\x1b[27u'])
+    reader.read = lambda timeout: next(events)
+    assert reader('hill', ['hill'], ['moon'], 1, 0) == ('', [], 'pause')
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='terminal')
 def test_queued_release():
     from antenna.round_term import Reader
     reader = Reader(SimpleNamespace(_write=lambda *_: None), FakeClock())
-    reader.read = lambda timeout: b'\x1b[32;1:1u\x1b[32;1:3u'
+    reader.read = lambda timeout: b'' if timeout == 0 else b'\x1b[32;1:1u\x1b[32;1:3u'
     assert reader('hill', ['hill'], ['moon'], 0, 0) == ('', [], 'early')
