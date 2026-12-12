@@ -1,21 +1,25 @@
 """R0 Home launcher + static handler for /receiver (spec sections 1-4, review 18).
 
 The actual self-contained ``src/antenna/web/receiver.html`` is a separate
-worker's deliverable and is not committed here. Tests that need a page body
-write a temporary, untracked placeholder file at that packaged path for the
-duration of the test only, then remove it -- so a missing receiver.html
-never prevents Home from starting or serving the rest of its routes.
+worker's deliverable and is not committed here. Tests that need a real page
+body read whatever asset is present on disk at that packaged path (placed
+there untracked, out of band, for local runs) and skip if it is absent.
+Tests that need the "page not shipped yet" behaviour monkeypatch
+``antenna.home._receiver_page_bytes`` to raise ``FileNotFoundError`` instead
+of relying on (or mutating) the real file's presence on disk.
 """
 
 from __future__ import annotations
 
 import http.client
 import json
+import subprocess
 from importlib import resources
 from pathlib import Path
 
 import pytest
 
+import antenna.home as home
 from antenna.clock import SystemClock
 from antenna.config import Config
 from antenna.home import HomeServer
@@ -27,17 +31,28 @@ def _receiver_html_path() -> Path:
 
 
 @pytest.fixture
-def receiver_placeholder():
-    """Writes an untracked placeholder receiver.html only for one test; always removed."""
+def missing_receiver_page(monkeypatch):
+    """Makes /receiver behave as if the packaged page were not shipped yet,
+    without touching whatever real file may or may not sit on disk."""
+
+    def _raise():
+        raise FileNotFoundError("receiver.html not shipped")
+
+    monkeypatch.setattr(home, "_receiver_page_bytes", _raise)
+
+
+@pytest.fixture
+def receiver_asset():
+    """The real receiver.html, read from the packaged path on disk.
+
+    That file is a separate worker's deliverable and is never committed to
+    this repo; it is expected to be placed untracked at the packaged path
+    for local test runs. Skips cleanly if it is not present.
+    """
     path = _receiver_html_path()
-    existed = path.exists()
-    if not existed:
-        path.write_bytes(b"<!doctype html><title>r</title>placeholder")
-    try:
-        yield path
-    finally:
-        if not existed:
-            path.unlink(missing_ok=True)
+    if not path.exists():
+        pytest.skip("real web/receiver.html not present on disk for this run")
+    return path
 
 
 @pytest.fixture
@@ -80,29 +95,29 @@ def req(h: HomeServer, method, path, *, token=None, host=None, extra_headers=Non
 # -- Home must start/serve fine even though receiver.html does not exist yet --
 
 
-def test_home_launches_without_receiver_html(hs):
+def test_home_launches_without_receiver_html(hs, missing_receiver_page):
     """Constructing and starting HomeServer never reads receiver.html eagerly."""
-    assert not _receiver_html_path().exists()
     h = hs()
     r, _ = req(h, "GET", "/", token=False)
     assert r.status == 200
 
 
-def test_receiver_404_when_page_missing(hs):
-    assert not _receiver_html_path().exists()
+def test_receiver_404_when_page_missing(hs, missing_receiver_page):
     h = hs()
     r, _ = req(h, "GET", "/receiver", token=False)
     assert r.status == 404
 
 
-# -- Serving behaviour once the page exists (temporary untracked placeholder) --
+# -- Serving behaviour once the page exists (real packaged asset) ----------
 
 
-def test_receiver_served_token_free_with_headers(hs, receiver_placeholder):
+def test_receiver_served_token_free_with_headers(hs, receiver_asset):
     h = hs()
     r, body = req(h, "GET", "/receiver", token=False)
     assert r.status == 200
-    assert body == receiver_placeholder.read_bytes()
+    assert body == receiver_asset.read_bytes()
+    assert b"<title>antenna receiver" in body
+    assert b"window.__receiverTestHooks" in body
     assert r.getheader("Cache-Control") == "no-store"
     csp = r.getheader("Content-Security-Policy") or ""
     assert "connect-src 'none'" in csp
@@ -110,26 +125,26 @@ def test_receiver_served_token_free_with_headers(hs, receiver_placeholder):
     assert r.getheader("Content-Type", "").startswith("text/html")
 
 
-def test_receiver_host_checked(hs, receiver_placeholder):
+def test_receiver_host_checked(hs, receiver_asset):
     h = hs()
     r, _ = req(h, "GET", "/receiver", token=False, host="evil:1")
     assert r.status == 403
 
 
-def test_receiver_rejects_nonempty_body(hs, receiver_placeholder):
+def test_receiver_rejects_nonempty_body(hs, receiver_asset):
     h = hs()
     r, _ = req(h, "GET", "/receiver", token=False, body=b"x")
     assert r.status in (400,)
 
 
-def test_receiver_ignores_wrong_token_still_served(hs, receiver_placeholder):
+def test_receiver_ignores_wrong_token_still_served(hs, receiver_asset):
     """The route is explicitly token-free: any/no token still serves it."""
     h = hs()
     r, _ = req(h, "GET", "/receiver", token="totally-wrong")
     assert r.status == 200
 
 
-def test_receiver_bypasses_worker_reservation(hs, receiver_placeholder):
+def test_receiver_bypasses_worker_reservation(hs, receiver_asset):
     """Serving /receiver must not go through the operation worker/reservation:
     it stays available while the worker is busy."""
     h = hs()
@@ -145,7 +160,7 @@ def test_receiver_bypasses_worker_reservation(hs, receiver_placeholder):
         h.worker.release(reservation)
 
 
-def test_receiver_available_during_checkpoint_banner(hs, receiver_placeholder, dd, monkeypatch):
+def test_receiver_available_during_checkpoint_banner(hs, receiver_asset, dd, monkeypatch):
     """Spec section 3: the launcher stays available during busy and
     checkpoint-banner states without disturbing either."""
     import antenna.home_core as home_core
@@ -156,7 +171,7 @@ def test_receiver_available_during_checkpoint_banner(hs, receiver_placeholder, d
     assert r.status == 200
 
 
-def test_receiver_does_not_touch_data_dir(hs, receiver_placeholder, dd):
+def test_receiver_does_not_touch_data_dir(hs, receiver_asset, dd):
     """No writes to the disposable data directory from serving the demo page."""
     before = sorted(p.relative_to(dd.root) for p in dd.root.rglob("*"))
     h = hs()
@@ -169,8 +184,16 @@ def test_receiver_does_not_touch_data_dir(hs, receiver_placeholder, dd):
 
 def test_receiver_html_not_committed_to_the_repo():
     """The real receiver.html belongs to a separate worker; this branch must
-    not ship a stub/placeholder for it."""
-    assert not _receiver_html_path().exists()
+    not ship a tracked copy of it, regardless of whether a local untracked
+    copy happens to sit on disk for test purposes."""
+    repo_root = Path(__file__).resolve().parent.parent
+    tracked = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-files", "src/antenna/web/receiver.html"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert tracked == ""
 
 
 # -- Home page launcher link (web/home.html) --------------------------------
