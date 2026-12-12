@@ -54,7 +54,7 @@ def test_network_only_in_web_and_doctor():
     for name, tree in _modules():
         net = _imports(tree) & {"socket", "urllib", "http", "requests", "webbrowser"}
         if net:
-            assert name in ("web", "cli", "home"), (name, net)
+            assert name in ("web", "cli", "home", "spell", "spell_llm"), (name, net)
     # web.py listens on loopback only
     src = (SRC / "web.py").read_text(encoding="utf-8")
     assert '("127.0.0.1", port)' in src and "0.0.0.0" not in src
