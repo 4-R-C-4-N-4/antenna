@@ -69,7 +69,7 @@ def report(key: str, payload: dict, samples: dict[str, Sample], today: date) -> 
     frozen = date.fromisoformat(payload['frozen'])
     training = [samples[i['session']] for i in identity['inputs']]
     lines = [f'Candidate {key} (frozen {frozen})',
-             f'  Fit: {sum(len(s.rows) for s in training)} holds on {len({s.day for s in training})} days; '
+             f'  Fit: {sum(len(s.rows) for s in training)} holds; UTC days: {len({s.day for s in training})}; '
              f'{group[1]} bits at {group[2]} bit/s, Beta{group[3:]}',
              '  Fitted match rates: ' + ', '.join(f'{k} {a/(a+b):.3%}' for k, (a,b) in model.items()),
              '  Later days: loss in nats (lower is better); neutral / tally / two windows']

@@ -131,3 +131,36 @@ def test_absent_never_refreshes(tmp_path, monkeypatch):
     from antenna.cli import main
     monkeypatch.setattr('antenna.learning.refresh', lambda *_: pytest.fail('unlocked refresh'))
     assert main(['--data-dir', str(tmp_path / 'missing'), 'receiver']) == 0
+
+
+
+def test_damaged_checkpoint_even_when_no_sessions(dd, clock):
+    from antenna.learning import refresh, CalibrationError
+    dd.checkpoints_path.write_bytes(b'broken')
+    with pytest.raises(CalibrationError):
+        refresh(dd, clock.utc_now().date())
+    assert not (dd.root / 'models').exists()
+
+
+def test_split_groups_and_dates(dd, clock):
+    from antenna.learning import refresh
+    day = clock.utc_now().date()
+    measured(dd, clock, hold_bits=10)
+    measured(dd, clock, hold_bits=12)
+    measured(dd, clock, prior=(10, 10))
+    measured(dd, clock, rate=10)
+    result = refresh(dd, day+timedelta(days=1))
+    assert result.count('Candidate ') == 4
+    assert 'Not tested yet' in result
+    clock.advance_ms(86400000)
+    measured(dd, clock)
+    assert 'Mean across' not in refresh(dd, day+timedelta(days=2))
+
+
+def test_cross_midnight(dd):
+    from datetime import datetime, timezone
+    from antenna.clock import FakeClock
+    from antenna.learning import refresh
+    clock = FakeClock(datetime(2025, 1, 1, 23, 59, 59, tzinfo=timezone.utc))
+    measured(dd, clock)
+    assert 'crosses UTC day' in refresh(dd, clock.utc_now().date()+timedelta(days=1))

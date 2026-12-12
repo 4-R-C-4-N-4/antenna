@@ -1,6 +1,8 @@
 # Antenna receiver · from a hold to a word
 
-**Draft v2 · 2026-12-12 · R0 spec cleared after [review 18](reviews/codex-review-18.md) fixes · R1–R3 unapproved · not implemented**
+**Draft v3 · 2026-12-12 · R0 and offline R1 spec cleared; R2 and R3 do not ship here**
+
+[Review 18](reviews/codex-review-18.md) governs simulation. The [R1 learning contract](receiver-learning.md) governs §5 where more specific, including automatic refresh, pin checks and the seven-day development schedule ([review 20](reviews/codex-review-20.md)).
 
 Why: [Receiver goals](../RECEIVER-GOALS.md). Depends on the [code spec](psychic-antenna-code-spec.md) §§9–10, 12–14, 18, 21–24. That spec governs existing data, release order and blindness. Only the standalone simulation comes forward; §18 still governs measured work. No build before a GREEN spec review.
 
