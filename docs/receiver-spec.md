@@ -98,5 +98,5 @@ Follow §§10.4 and 12. The local model receives committed text only, never the 
 
 - **D1 · cleared by review 18:** standalone simulation only. Measured work stays in §18 order.
 - **D2 · blocks R1 promotion:** define minimum useful improvement, uncertainty across days, repeated comparisons, missingness and replication schedule. Until then keep candidate results descriptive.
-- **D3 · blocks R2:** specify receiver log schema, interruption/retry policy, independent channel compatibility and transfer from no-feedback holds to question feedback. Do not silently reuse a different channel key.
+- **D3 · cleared for neutral R2:** [round protocol](receiver-real.md), [review 25](reviews/codex-review-25.md). Isolated logs and no transfer from no-feedback holds. Non-neutral pins require separate qualification.
 - **D4 · deferred until R3:** pin the local runtime and compare free spelling with sealed text before considering fine-tuning.

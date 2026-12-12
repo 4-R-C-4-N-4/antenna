@@ -1,0 +1,3 @@
+**BLOCKED.** Draft 4 resolves both review 23 findings. It repairs a canonical checkpoint missing only its final newline, and focus loss preserves partial samples, consumes one attempt, and pauses or finalizes on exhaustion. [Checkpoint repair](/home/ivy/Work/antenna/docs/receiver-real.md:43) · [Focus loss](/home/ivy/Work/antenna/docs/receiver-real.md:58)
+
+One new blocker remains. A single short write during a shared R2 checkpoint append can leave partial JSON and block reports for previously completed rounds. Publish checkpoint updates atomically so an interrupted write leaves the previous valid chain readable. [R2 durability rules](/home/ivy/Work/antenna/docs/receiver-real.md:45)

@@ -1,0 +1,3 @@
+**GREEN with minor fixes.** Review 24 is closed. A short write stays in the unpublished temp file, and retry accepts either valid checkpoint head without duplicating it. I found no new honest-use single-fault blocker. [Review 24](/home/ivy/Work/antenna/docs/reviews/codex-review-24.md) · [Atomic publication](/home/ivy/Work/antenna/docs/receiver-real.md:43)
+
+Replace “append exactly one missing final LF” with wording that explicitly calls for publishing the LF-repaired chain by atomic replacement. [LF repair](/home/ivy/Work/antenna/docs/receiver-real.md:45)
