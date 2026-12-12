@@ -1,9 +1,14 @@
-"""Real-model probe tests for antenna.spell_llm (docs/receiver-spell.md §2),
-plus review 26: direct loopback HTTPConnection, no proxy, no redirects.
+"""Real-model probe tests for antenna.spell_llm (docs/receiver-spell.md §2).
 
 These hit a real local Ollama at 127.0.0.1:11434 and are skipped (not
 faked) when it is unreachable or the pinned model is absent -- no proxy,
 no mock standing in for "real probe of real model".
+
+Offline-safe proxy-bypass and redirect-rejection regressions (review 15 /
+review 26) live in tests/test_spell_llm_offline.py instead of here, since
+everything in *this* file is skipped wholesale when Ollama is
+unreachable, and review 15 requires those regressions to run
+independently of that.
 
 Run: PYTHONPATH=src "$TMPDIR/rx-env/bin/python" -m pytest -q tests/test_spell*.py
 """
@@ -77,81 +82,3 @@ def test_run_end_to_end_against_the_real_pinned_model():
     assert "result: " in text
     result = text.split("result: ", 1)[1].strip()
     assert len(result) == 1 and result in spell.ALPHABET
-
-
-# --- Review 26: proxy bypass and redirect rejection -------------------------
-
-
-def test_requests_ignore_http_proxy_env_vars(monkeypatch):
-    """A proxy pointed at a black hole must not affect a direct loopback call.
-
-    http.client.HTTPConnection never reads HTTP_PROXY/HTTPS_PROXY/NO_PROXY,
-    unlike urllib.request.urlopen or requests. This exercises the real
-    client against the real daemon with those variables set to a dead
-    address, proving they were never consulted.
-    """
-    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1/")
-    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1/")
-    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1/")
-    monkeypatch.setenv("https_proxy", "http://127.0.0.1:1/")
-    pin = spell_llm.check_pin()
-    assert pin.tag == spell_llm.MODEL_TAG
-
-
-def test_generate_also_ignores_proxy_env_vars(monkeypatch):
-    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1/")
-    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1/")
-    raw = spell_llm.probe_prior("", num_samples=8)
-    assert sum(raw.values()) > 0
-
-
-def test_check_pin_rejects_a_redirect_instead_of_following_it(monkeypatch):
-    """Simulate a misbehaving/compromised loopback responder issuing a 302."""
-
-    class FakeResponse:
-        status = 302
-
-        def read(self):
-            return b""
-
-    class FakeConn:
-        def __init__(self, *a, **kw):
-            pass
-
-        def request(self, *a, **kw):
-            pass
-
-        def getresponse(self):
-            return FakeResponse()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(spell_llm.http.client, "HTTPConnection", FakeConn)
-    with pytest.raises(spell_llm.SpellLLMError, match="redirect"):
-        spell_llm.check_pin()
-
-
-def test_probe_prior_rejects_a_redirect_instead_of_following_it(monkeypatch):
-    class FakeResponse:
-        status = 301
-
-        def read(self):
-            return b""
-
-    class FakeConn:
-        def __init__(self, *a, **kw):
-            pass
-
-        def request(self, *a, **kw):
-            pass
-
-        def getresponse(self):
-            return FakeResponse()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(spell_llm.http.client, "HTTPConnection", FakeConn)
-    with pytest.raises(spell_llm.SpellLLMError, match="redirect"):
-        spell_llm.probe_prior("", num_samples=1)

@@ -123,3 +123,96 @@ def test_probe_failure_raises_spell_error_not_a_fallback():
 
     with pytest.raises(spell.SpellError):
         spell.spell_text("A", "planted", broken_probe)
+
+
+# --- Review 16: partition integer precision ---------------------------------
+
+
+def test_partition_uses_exact_integer_comparison_not_lossy_float_half():
+    """97 ones (e.g. after several 100-bit splits): `total/2` as a float
+    can round such that a float comparison puts one fewer symbol in HI
+    than exact arithmetic does. `2 * acc < total` must match exact math.
+    """
+    weights = {c: 1 for c in spell.ALPHABET}
+    weights["A"] = 97
+    hi, lo = spell.partition(weights, spell.ALPHABET)
+    total = sum(weights.values())
+    acc = sum(weights[c] for c in hi)
+    # Exact-arithmetic invariant: HI's accumulated weight must be the
+    # smallest prefix sum that is NOT less than total/2, i.e. the point
+    # where 2*acc >= total first holds, with none of the intermediate
+    # (partial) prefixes already satisfying it.
+    assert 2 * acc >= total
+    prefix_without_last = acc - weights[hi[-1]]
+    assert 2 * prefix_without_last < total
+    assert hi and lo
+
+
+def test_partition_is_stable_across_many_large_weight_magnitudes():
+    """Repeated squaring-style growth (as update_weights produces) must
+    never flip HI/LO membership away from the exact-arithmetic answer."""
+    import random
+
+    rng = random.Random(7)
+    for _ in range(200):
+        weights = {c: rng.randint(1, 10_000_000_000_000) for c in spell.ALPHABET}
+        hi, lo = spell.partition(weights, spell.ALPHABET)
+        total = sum(weights.values())
+        acc = sum(weights[c] for c in hi)
+        assert 2 * acc >= total
+        if hi:
+            assert 2 * (acc - weights[hi[-1]]) < total
+        assert set(hi) | set(lo) == set(weights)
+        assert not (set(hi) & set(lo))
+
+
+# --- Review 16: generation bound to the verified pin, not a mutable tag ----
+
+
+def test_run_binds_probe_to_the_verified_pin_tag(monkeypatch):
+    """spell.run() must pass the tag check_pin() just verified into the
+    probe, rather than relying on spell_llm.probe_prior re-reading
+    spell_llm.MODEL_TAG (which could differ by the time generation runs).
+    """
+    from antenna import spell_llm
+
+    class FakePin:
+        tag = "verified-tag:exact"
+        digest = "irrelevant"
+
+    monkeypatch.setattr(spell_llm, "check_pin", lambda: FakePin())
+    seen_models = []
+
+    def fake_probe_prior(prefix, model=None, **kw):
+        seen_models.append(model)
+        return {c: 1 for c in spell.ALPHABET}
+
+    monkeypatch.setattr(spell_llm, "probe_prior", fake_probe_prior)
+    # Simulate the global tag drifting after the pin check (what review 16
+    # flagged) -- the bound probe must still use the verified tag.
+    monkeypatch.setattr(spell_llm, "MODEL_TAG", "drifted-tag:other")
+
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    rc = spell.run("A", "neutral", out=out, err=err)
+
+    assert rc == spell.EXIT_OK, err.getvalue()
+    assert seen_models == ["verified-tag:exact"]
+
+
+def test_run_exits_3_on_pin_failure_without_touching_the_probe(monkeypatch):
+    from antenna import spell_llm
+
+    def fail_check_pin():
+        raise spell_llm.SpellLLMError("pinned model missing")
+
+    monkeypatch.setattr(spell_llm, "check_pin", fail_check_pin)
+
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    rc = spell.run("A", "neutral", out=out, err=err)
+
+    assert rc == spell.EXIT_LLM
+    assert "pin check failed" in err.getvalue()

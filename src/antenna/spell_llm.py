@@ -129,6 +129,7 @@ def probe_prior(
     port: int = PORT,
     num_samples: int = DEFAULT_SAMPLES,
     timeout: float = 30.0,
+    model: str | None = None,
 ) -> dict[str, int]:
     """Real network probe: sample next-character completions at `prefix`.
 
@@ -139,11 +140,18 @@ def probe_prior(
     symbol (not yet smoothed/normalized; that is spell.py's job so the
     smoothing constant stays visible and testable there). Raises
     SpellLLMError if nothing maps (fail closed, no uniform-fallback prior).
+
+    Review 16: `model` defaults to the module-level MODEL_TAG, but a caller
+    that already did check_pin() should pass `model=pin.tag` explicitly
+    (spell.run() does this -- see bind_probe below) so generation stays
+    bound to the exact tag that was verified, even if MODEL_TAG is changed
+    (e.g. by a test, or a future reconfiguration) between the pin check and
+    this call.
     """
     counts: dict[str, int] = {c: 0 for c in ALPHABET}
     prompt = PROMPT_TEMPLATE.format(prefix=prefix)
     payload = {
-        "model": MODEL_TAG,
+        "model": model if model is not None else MODEL_TAG,
         "prompt": prompt,
         "stream": False,
         "think": False,

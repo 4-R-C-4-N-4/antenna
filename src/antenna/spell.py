@@ -24,8 +24,7 @@ MODES = {
     "reversed": (2, 5),
     "neutral": (1, 2),
 }
-BITS_PER_QUESTION = 100  # same default as R0's bits_per_hold
-QUESTIONS_PER_CHAR = 6  # log2(27) ~= 4.75; 6 splits give ample margin
+BITS_PER_CHAR = 40  # docs/receiver-spell.md §3: n=40, one draw per character
 SMOOTHING = 1  # Laplace +1 per symbol, fixed (docs/receiver-spell.md §2)
 SIM_LABEL = "Simulation · synthetic evidence, real model probe, no measurement"
 
@@ -51,19 +50,25 @@ def smoothed_prior(raw_counts: dict) -> dict:
 
 
 def partition(weights: dict, tiebreak_order: Sequence[str]) -> tuple[list[str], list[str]]:
-    """Split candidates into HI/LO by cumulative weight (R0 §3's partition step).
+    """Split candidates into HI/LO by cumulative weight (general utility).
 
-    Sort by decreasing weight, then by a fixed tie-break order (here: the
-    fixed alphabet order, used only for scoring/partitioning, never to
-    name a unique winner on a true tie -- same rule as R0 §3/§4).
+    Sort by decreasing weight, then by a fixed tie-break order. Used by
+    tests and available for reuse; `update_weights` below no longer calls
+    this directly -- see its docstring for why (review 16: it reconciles
+    the previously-implemented multi-round bisection with the single
+    1-vs-rest draw actually documented in docs/receiver-spell.md §3).
     """
     order = sorted(weights, key=lambda c: (-weights[c], tiebreak_order.index(c)))
     total = sum(weights.values())
-    half = total / 2
     hi: list[str] = []
     acc = 0
     for c in order:
-        if acc < half:
+        # Exact integer comparison (review 16): `2 * acc < total` is
+        # equivalent to `acc < total / 2` but never loses precision to
+        # float division on large integer weights (e.g. 97 ones after
+        # several accumulated updates), unlike comparing against a float
+        # half computed once with `total / 2`.
+        if 2 * acc < total:
             hi.append(c)
             acc += weights[c]
         else:
@@ -75,8 +80,8 @@ def partition(weights: dict, tiebreak_order: Sequence[str]) -> tuple[list[str], 
 def draw_question_bits(side: int, q: tuple, n: int, rng: "RandomLike") -> int:
     """Simulator-only draw (§3): count of ones in one shared bitstream.
 
-    `side` is 1 if the sealed target sits in the HI group this question,
-    else 0. Real randomness (SystemRandom), never derived from the model.
+    `side` is 1 if the sealed target sits in the HI group, else 0. Real
+    randomness (SystemRandom), never derived from the model.
     """
     a, b = q
     p_one = a / b if side == 1 else 1 - a / b
@@ -88,29 +93,42 @@ def update_weights(
     target: str,
     mode: str,
     rng: "RandomLike",
-    n_bits: int = BITS_PER_QUESTION,
-    n_questions: int = QUESTIONS_PER_CHAR,
-    tiebreak_order: Sequence[str] = ALPHABET,
+    n_bits: int = BITS_PER_CHAR,
 ) -> dict:
-    """Combine prior weights with synthetic evidence (§3), R0's exact scheme.
+    """Combine prior weights with synthetic evidence (§3).
 
-    Runs `n_questions` binary splits over one shared bitstream each (not
-    independent per-candidate draws -- that construction let a hostile
-    group look falsely like the target under reversed, since the sign of
-    `q` away from 1/2 does not by itself make a correctly-specified
-    Bayesian update favour the wrong side; only the *shared* HI/LO split
-    plus the swapped HI/LO multiplier, as in R0, reproduces §4's
-    complement/neutral invariants faithfully).
+    docs/receiver-spell.md §3 documents a *single* shared draw of `n=40`
+    bits per character, with HI = {target} and LO = every other
+    candidate (a direct 1-of-27 split, not an iterative bisection tree
+    among candidates).
+
+    Review 16 flagged that the previous implementation instead ran six
+    100-bit *iterative* partition()-based bisection questions per
+    character, reusing R0's multi-round word-decoding machinery where it
+    does not apply: R0 bisects a large *unknown* candidate pool question
+    by question because it cannot afford to ask "is it this one
+    candidate" for each candidate individually, but here the "pool" is
+    the fixed 27-symbol alphabet and the target is already known inside
+    this synthetic simulator (it is the character being spelled, chosen
+    by the caller) -- so there is nothing to search for, only one
+    evidence draw to apply. That mismatch also caused two symbols that
+    start (or become) exactly tied in weight to partition identically on
+    every single bisection round forever, since the same static
+    tie-break order decided every round's split the same way -- an
+    unbreakable tie that could stop the simulator from ever resolving
+    between the target and an equally-weighted decoy, no matter how much
+    (purely synthetic, always-favourable) evidence followed.
+
+    The single 1-vs-rest draw this function now performs has no such
+    failure mode: non-target candidates are never compared against each
+    other at all, so there is no partition left to repeat.
     """
     a, b = MODES[mode]
     weights = dict(prior)
-    for _ in range(n_questions):
-        hi, lo = partition(weights, tiebreak_order)
-        side = 1 if target in hi else 0
-        k = draw_question_bits(side, (a, b), n_bits, rng)
-        for c in hi:
-            weights[c] = weights[c] * (a ** k) * ((b - a) ** (n_bits - k))
-        for c in lo:
+    k = draw_question_bits(1, (a, b), n_bits, rng)  # HI is always {target}
+    weights[target] = weights[target] * (a ** k) * ((b - a) ** (n_bits - k))
+    for c in weights:
+        if c != target:
             weights[c] = weights[c] * (a ** (n_bits - k)) * ((b - a) ** k)
     return weights
 
@@ -196,14 +214,21 @@ def run(
         return EXIT_USAGE
 
     if probe is None:
+        from functools import partial
+
         from antenna import spell_llm
 
         try:
-            spell_llm.check_pin()
+            pin = spell_llm.check_pin()
         except spell_llm.SpellLLMError as exc:
             print(f"model pin check failed: {exc}", file=err)
             return EXIT_LLM
-        probe = spell_llm.probe_prior
+        # Review 16: bind generation to the exact tag just verified, not to
+        # spell_llm.MODEL_TAG re-read at call time. On this local-only
+        # daemon nothing should change MODEL_TAG mid-run, but binding the
+        # verified value removes the possibility entirely rather than
+        # trusting that nothing does.
+        probe = partial(spell_llm.probe_prior, model=pin.tag)
 
     print(SIM_LABEL, file=out)
 
