@@ -9,6 +9,9 @@ Background research is in
 This is an experiment. Room for the woo is deliberate; so is the honesty
 that keeps the woo interesting.
 
+For the personal receiver, see [Receiver goals](RECEIVER-GOALS.md) and
+its [draft spec](docs/receiver-spec.md).
+
 ## North star
 
 A receiver that tunes to what you are trying to will. You hold a message
