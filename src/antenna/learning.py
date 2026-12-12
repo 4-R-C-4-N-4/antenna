@@ -150,6 +150,7 @@ def pattern_report(key: str, payload: dict, samples: dict[str, Sample], today: d
     group = tuple(identity['group'])
     frozen = date.fromisoformat(payload['frozen'])
     training = [samples[i['session']] for i in identity['inputs']]
+    halves = fit([row for sample in training for row in sample.rows], (group[3], group[4]))
     counts, signs = model['counts'], model['signs']
     lines = [
         f'Pattern candidate {key} (frozen {frozen}) [patterns-v1, additive to halves-v1]',
@@ -157,23 +158,21 @@ def pattern_report(key: str, payload: dict, samples: dict[str, Sample], today: d
         f'  Fit: {sum(len(s.rows) for s in training)} holds; UTC days: {len({s.day for s in training})}',
         '  Fitted match rates: ' + ', '.join(f'{k} {a/(a+b):.3%}' for k, (a, b) in counts.items()),
         '  Learned signs: ' + ', '.join(f'{k} {"direct" if v == 1 else "inverted"}' for k, v in signs.items()),
-        '  Later days: loss in nats, lower is better, vs chance=%.6f; order neutral / tally / thirds / lag_runs / combined'
+        '  Later days: loss in nats, lower is better, vs chance=%.6f; order neutral / tally / halves / thirds / lag_runs / combined'
         % math.log(2),
     ]
 
     def score_fn(model, bits, label):
         z = pat.odds(model, bits)
-        return (math.log(2), *(pat.loss(z[k], label) for k in ('tally', 'thirds', 'lag_runs', 'combined')))
+        return (math.log(2), pat.loss(z['tally'], label), loss(odds(halves, bits)[1], label),
+                *(pat.loss(z[k], label) for k in ('thirds', 'lag_runs', 'combined')))
 
     daily_lines, daily, count, _ = _daily_scores(model, group, samples, today, frozen, score_fn, None)
     lines.extend(daily_lines)
     if daily:
         lines.append(f'  Mean across {len(daily)} days ({count} holds): ' +
                      ' / '.join(f'{fmean(col):.6f}' for col in zip(*daily)))
-        best = min(daily_set := list(zip(('neutral', 'tally', 'thirds', 'lag_runs', 'combined'),
-                                          (fmean(col) for col in zip(*daily)))), key=lambda kv: kv[1])
-        lines.append(f'  Next: best-scoring column this window is {best[0]!r} ({best[1]:.6f} nats); '
-                     'sit another matching blind session for this cohort and rerun after its UTC day closes.')
+        lines.append('  Exploratory comparisons only. No winner selected.')
     else:
         lines.append('  Not tested yet')
         lines.append('  Next: sit a matching blind session for this cohort and rerun antenna receiver '

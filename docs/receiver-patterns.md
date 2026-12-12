@@ -74,7 +74,7 @@ For each `patterns-v1` candidate, the report shows, in one readable block:
 - Fitted match rates per window (`whole`, `early`, `middle`, `late`) and the learned sign for
   `lag` and `runs`.
 - Per scheduled day (`D+1` .. `D+7`, same seven UTC days as the sibling `halves-v1`
-  candidate): holds scored, and four mean losses — `tally`, `thirds`, `lag_runs`,
+  candidate): holds scored, and five mean losses — `tally`, `halves` (refit from the frozen inputs), `thirds`, `lag_runs`,
   `combined` — each next to the neutral `log(2)` chance baseline so "better than chance"
   is a direct number-to-number comparison, never an unlabelled score.
 - Missingness is explicit per day: `pending` (day not yet closed), `missing` (day closed,

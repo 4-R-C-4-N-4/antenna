@@ -11,6 +11,19 @@ def measured(dd, clock, **kw):
     return sid
 
 
+def test_matched_halves(dd, clock):
+    from antenna.learning import refresh
+    measured(dd, clock)
+    today = clock.utc_now().date()
+    refresh(dd, today + timedelta(days=1))
+    clock.advance_ms(2 * 86400000)
+    measured(dd, clock)
+    report = refresh(dd, today + timedelta(days=3))
+    assert 'neutral / tally / halves / thirds' in report
+    means = [line.split(': ')[-1].split(' / ') for line in report.splitlines() if 'Mean across' in line]
+    assert len(means) == 2 and means[0] == means[1][:3]
+
+
 def test_patterns_additive_to_halves(dd, clock):
     """A refresh that writes patterns-v1 candidates must not alter the
     halves-v1 candidate, its file, or its freeze date."""

@@ -50,15 +50,18 @@ def test_held_out_candidate_beats_chance_on_seeded_structure():
         rng = random.Random(seed)
         for i in range(100):
             label = i % 2
-            # early third agrees with label, late third disagrees, whole tally forced to half/half
-            bits = ('1' if label else '0') * 3 + ('0' if label else '1') * 3
-            # shuffle middle filler bits (none here; length 6 is exactly two thirds)
-            rng.shuffle(list(bits))  # no-op kept for determinism parity with other fixtures
+            early = ['1' if rng.random() < (0.65 if label else 0.35) else '0' for _ in range(32)]
+            middle = list('10' * 16)
+            late = ['1' if bit == '0' else '0' for bit in early]
+            rng.shuffle(middle)
+            rng.shuffle(late)
+            bits = ''.join(early + middle + late)
             rng_rows.append((bits, label))
         return rng_rows
 
     train = make(1)
     held_out = make(2)
+    assert not {x for x, _ in train} & {x for x, _ in held_out}
     means = _score(train, held_out)
     assert means['combined'] < math.log(2)
     assert means['tally'] == math.log(2)  # whole string is always half/half: zero evidence
