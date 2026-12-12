@@ -1,10 +1,23 @@
-"""R0 receiver demo tests (docs/receiver-spec.md §§1-4, review 18).
+"""R0 receiver demo tests (docs/receiver-spec.md §§1-4, review 18; fixes for
+review 10).
 
 Covers the decoder core (run in node, pure functions, no DOM) and the page's
 lifecycle/UI behaviour (run in a real headless Chromium via Playwright,
 loaded directly from disk since the Home route (§3) is wired up elsewhere).
 
+Browser tests drive the page the way a real user would: pointer/keyboard
+events plus Playwright's controlled clock (page.clock) to advance the 5s
+hold deadline deterministically. There are no production test hooks in
+receiver.html for this — none exist, and none should be added.
+
+The headless Chromium binary path is optional and never hardcoded to a
+machine-specific location: set RX_CHROMIUM to a chrome/chromium executable
+to run the browser-dependent tests; otherwise they are skipped and the node
+(decoder-core) tests still run on their own.
+
 Run: PYTHONPATH=src $TMPDIR/rx-env/bin/python -m pytest -q tests/test_receiver_demo.py
+Run with browser tests: RX_CHROMIUM=/path/to/chrome-headless-shell \
+    $TMPDIR/rx-env/bin/python -m pytest -q tests/test_receiver_demo.py
 """
 from __future__ import annotations
 
@@ -13,7 +26,6 @@ import os
 import re
 import shutil
 import subprocess
-import textwrap
 from pathlib import Path
 
 import pytest
@@ -27,10 +39,7 @@ CODEBOOK = [
 ]
 
 NODE = shutil.which("node")
-CHROMIUM_HEADLESS_SHELL = Path(
-    "/home/ivy/.cache/ms-playwright/chromium_headless_shell-1234/"
-    "chrome-headless-shell-linux64/chrome-headless-shell"
-)
+HOLD_MS = 5000
 
 
 def _extract_decoder_core() -> str:
@@ -74,13 +83,22 @@ def test_page_is_self_contained_no_external_refs():
     assert "WebSocket" not in html
 
 
-def test_home_link_separate_tab_noopener():
+def test_no_production_test_hooks_on_window():
     html = PAGE_PATH.read_text(encoding="utf-8")
-    m = re.search(r'<a id="home-link"[^>]*>', html)
+    assert "__receiverTestHooks" not in html
+    assert "window.__" not in html
+
+
+def test_home_control_has_no_hardcoded_token_free_new_tab():
+    html = PAGE_PATH.read_text(encoding="utf-8")
+    # Home is handled in script (switch back to opener / navigate), not a
+    # target="_blank" anchor that would open a second, token-less Home tab.
+    assert 'id="home-link"' in html
+    m = re.search(r'<[a-z]+ id="home-link"[^>]*>', html)
     assert m
-    tag = m.group(0)
-    assert 'target="_blank"' in tag
-    assert 'rel="noopener noreferrer"' in tag
+    assert 'target="_blank"' not in m.group(0)
+    assert "window.opener" in html
+    assert "window.close()" in html
 
 
 def test_codebook_matches_spec_32_words_alphabetic():
@@ -122,10 +140,13 @@ function fixedPerms(nq) {
 
 def test_neutral_leaves_weights_unchanged():
     out = _run_node_json(_HARNESS + """
-      const perms = fixedPerms(3);
-      const coins = [1,0,1];
+      const perms = fixedPerms(10);
+      const coins = [1,0,1,1,0,1,0,0,1,0];
       const bits = [
         Array(100).fill(1), Array(100).fill(0), Array(100).fill(1),
+        Array(100).fill(0), Array(100).fill(1), Array(100).fill(0),
+        Array(100).fill(1), Array(100).fill(0), Array(100).fill(1),
+        Array(100).fill(0),
       ];
       const trace = freshTrace('neutral', perms, coins, bits);
       const r = C.replay(trace);
@@ -136,9 +157,11 @@ def test_neutral_leaves_weights_unchanged():
 
 def test_complement_bits_and_flip_q_gives_identical_weights():
     out = _run_node_json(_HARNESS + """
-      const perms = fixedPerms(2);
-      const coins = [1, 0];
-      const bits = [Array(100).fill(0).map((_,i)=> i % 3 === 0 ? 1 : 0), Array(100).fill(1)];
+      const perms = fixedPerms(10);
+      const coins = [1, 0, 1, 0, 1, 0, 1, 0, 1, 0];
+      const rowA = Array(100).fill(0).map((_,i)=> i % 3 === 0 ? 1 : 0);
+      const rowB = Array(100).fill(1);
+      const bits = [rowA, rowB, rowA, rowB, rowA, rowB, rowA, rowB, rowA, rowB];
       const complemented = bits.map(row => row.map(b => 1 - b));
       const planted = C.replay(freshTrace('planted', perms, coins, bits));
       const reversed = C.replay(freshTrace('reversed', perms, coins, complemented));
@@ -148,10 +171,13 @@ def test_complement_bits_and_flip_q_gives_identical_weights():
     assert out["eq"], "complementing bits and flipping q (a<->b-a) must give identical weights"
 
 
-def test_strong_fixture_target_finishes_alone_on_top_planted_and_reversed():
+def test_strong_fixture_all_32_targets_finish_alone_on_top_planted_and_reversed():
+    # Review 10 §4: exercise all 32 targets, fixed choices, independent
+    # scorer-only tie order (never fed back into the decoder trace).
     out = _run_node_json(_HARNESS + """
       const results = {};
-      for (const target of [0, 31]) {
+      const tieOrder = [...Array(32).keys()].reverse();
+      for (let target = 0; target < 32; target++) {
         for (const preset of ['planted', 'reversed']) {
           const perms = fixedPerms(10);
           const weights = new Array(32).fill(1n);
@@ -170,7 +196,8 @@ def test_strong_fixture_target_finishes_alone_on_top_planted_and_reversed():
             C.updateWeights(weights, partition, row, C.presetQ(preset));
           }
           const r = C.replay(freshTrace(preset, perms, coins, bits));
-          const top = r.weights.every((w, i) => i === target || w < r.weights[target]);
+          const scoring = C.scoringRanks(r.weights, tieOrder);
+          const top = scoring[target] === 1;
           results[preset + '_' + target] = top;
         }
       }
@@ -252,19 +279,53 @@ def test_replay_recomputes_from_saved_trace_never_regenerates_bits():
     assert out["sameWeights"] and out["sameSplits"]
 
 
-# --- browser lifecycle / UI (Playwright) ------------------------------------
+# --- replay fault handling (review 10 §3) -----------------------------------
+
+@pytest.mark.parametrize("mutate", [
+    "trace.codebookVersion = 2;",
+    "trace.preset = 'bogus';",
+    "trace.permutations = trace.permutations.slice(0, 9);",
+    "trace.permutations[0] = trace.permutations[0].slice(0, 31);",
+    "trace.permutations[0][0] = trace.permutations[0][1];",  # duplicate -> not a permutation
+    "trace.coins[0] = 2;",
+    "trace.bits[0] = trace.bits[0].slice(0, 99);",
+    "trace.bits[0][0] = 2;",
+])
+def test_replay_rejects_malformed_or_incompatible_traces(mutate):
+    out = _run_node_json(_HARNESS + f"""
+      const perms = fixedPerms(10);
+      const coins = Array(10).fill(0);
+      const bits = Array(10).fill(0).map(() => Array(100).fill(1));
+      const trace = freshTrace('planted', perms, coins, bits);
+      {mutate}
+      let threw = false;
+      try {{ C.replay(trace); }} catch (e) {{ threw = true; }}
+      console.log(JSON.stringify({{ threw }}));
+    """)
+    assert out["threw"], f"replay() must reject: {mutate}"
+
+
+# --- browser lifecycle / UI (Playwright, real input + controlled clock) ----
 
 playwright_sync_api = pytest.importorskip("playwright.sync_api")
 sync_playwright = playwright_sync_api.sync_playwright
 
-_BROWSER_AVAILABLE = CHROMIUM_HEADLESS_SHELL.exists() and os.access(CHROMIUM_HEADLESS_SHELL, os.X_OK)
-browser_mark = pytest.mark.skipif(not _BROWSER_AVAILABLE, reason="cached chromium headless_shell not found")
+# Optional: point RX_CHROMIUM at any chrome/chromium executable to run the
+# browser-dependent tests. Never hardcoded to a machine-specific cache path;
+# when unset (e.g. in the installed-wheel/offline QA path) these tests skip
+# cleanly and the node decoder-core tests above still run on their own.
+_RX_CHROMIUM = os.environ.get("RX_CHROMIUM", "").strip()
+_BROWSER_AVAILABLE = bool(_RX_CHROMIUM) and Path(_RX_CHROMIUM).exists() and os.access(_RX_CHROMIUM, os.X_OK)
+browser_mark = pytest.mark.skipif(
+    not _BROWSER_AVAILABLE,
+    reason="set RX_CHROMIUM=/path/to/chrome-or-chromium to run browser tests",
+)
 
 
 @pytest.fixture(scope="module")
 def browser():
     with sync_playwright() as p:
-        b = p.chromium.launch(executable_path=str(CHROMIUM_HEADLESS_SHELL))
+        b = p.chromium.launch(executable_path=_RX_CHROMIUM)
         yield b
         b.close()
 
@@ -281,6 +342,22 @@ def page(browser):
     pg.close()
 
 
+def _hold_via_space(page, ms=HOLD_MS):
+    """Press and hold Space on the focused hold control for `ms` of
+    Playwright's controlled clock, then release — real keyboard events,
+    no production hooks."""
+    page.keyboard.down("Space")
+    page.clock.run_for(ms)
+    page.keyboard.up("Space")
+
+
+def _complete_round_via_keyboard(page):
+    page.evaluate("document.getElementById('hold-control').focus()")
+    for _ in range(10):
+        _hold_via_space(page)
+        page.wait_for_timeout(10)
+
+
 @browser_mark
 def test_banner_present_on_every_screen(page):
     banner_text = page.locator("#banner").inner_text()
@@ -292,9 +369,11 @@ def test_banner_present_on_every_screen(page):
 
 
 @browser_mark
-def test_start_draws_word_and_alphabetic_lists(page):
+def test_start_draws_word_and_alphabetic_lists_with_visible_hi_lo_labels(page):
     page.click("#start-btn")
     page.wait_for_selector("#round-view:not([hidden])")
+    assert page.locator(".list-label").nth(0).inner_text() == "HI"
+    assert page.locator(".list-label").nth(1).inner_text() == "LO"
     word = page.locator("#target-word").inner_text()
     assert word in CODEBOOK
     hi = page.locator("#hi-list li").all_inner_texts()
@@ -306,21 +385,28 @@ def test_start_draws_word_and_alphabetic_lists(page):
 
 
 @browser_mark
-def test_full_round_by_keyboard_completes_and_shows_result(page):
+def test_keyboard_focus_indicator_on_hold_control(page):
     page.click("#start-btn")
     page.wait_for_selector("#round-view:not([hidden])")
-    page.evaluate("document.getElementById('hold-control').focus()")
-    for _ in range(10):
-        page.evaluate("window.__receiverTestHooks.beginPress('key')")
-        page.evaluate("""() => {
-            const s = window.__receiverTestHooks.getState();
-            if (s && s.pending) s.pending.released = true;
-        }""")
-        page.wait_for_timeout(50)
-        page.evaluate("""() => {
-            const s = window.__receiverTestHooks.getState();
-            if (s && s.pending) s.pending.finish();
-        }""")
+    page.evaluate("document.activeElement.blur()")
+    for _ in range(6):
+        page.keyboard.press("Tab")
+        if page.evaluate("document.activeElement.id") == "hold-control":
+            break
+    focused_id = page.evaluate("document.activeElement.id")
+    assert focused_id == "hold-control"
+    outline = page.evaluate(
+        "getComputedStyle(document.activeElement).outlineStyle"
+    )
+    assert outline not in ("none", "")
+
+
+@browser_mark
+def test_full_round_by_real_keyboard_and_clock_completes_and_shows_result(page):
+    page.click("#start-btn")
+    page.wait_for_selector("#round-view:not([hidden])")
+    page.clock.install()
+    _complete_round_via_keyboard(page)
     page.wait_for_selector("#result-view:not([hidden])", timeout=5000)
     assigned = page.locator("#assigned-word").inner_text()
     assert assigned in CODEBOOK
@@ -329,20 +415,40 @@ def test_full_round_by_keyboard_completes_and_shows_result(page):
 
 
 @browser_mark
+def test_live_weights_match_replay_at_finish(page):
+    # Regression for review 10 §3: completeHold must apply the update to the
+    # live weights before advancing, so live and replay agree exactly.
+    page.click("#start-btn")
+    page.wait_for_selector("#round-view:not([hidden])")
+    page.clock.install()
+    _complete_round_via_keyboard(page)
+    page.wait_for_selector("#result-view:not([hidden])", timeout=5000)
+    # If live/replay had diverged, finishRound() throws and routes to the
+    # unavailable screen instead of the result screen.
+    assert page.locator("#unavailable-view").is_hidden()
+    assert page.locator("#result-view").is_visible()
+
+
+@browser_mark
+def test_replay_shows_split_detail_hi_lo_and_before_after_share(page):
+    page.click("#start-btn")
+    page.wait_for_selector("#round-view:not([hidden])")
+    page.clock.install()
+    _complete_round_via_keyboard(page)
+    page.wait_for_selector("#result-view:not([hidden])", timeout=5000)
+    assert page.locator("#replay-hi-list li").count() > 0 or page.locator("#replay-lo-list li").count() > 0
+    before = page.locator("#replay-before-share").inner_text()
+    after = page.locator("#replay-after-share").inner_text()
+    assert before.endswith("%")
+    assert after.endswith("%")
+
+
+@browser_mark
 def test_tie_split_replay_and_stepping(page):
     page.click("#start-btn")
     page.wait_for_selector("#round-view:not([hidden])")
-    # Switch to neutral mid-page-state is not possible post-start; drive a
-    # fully neutral round directly through the exposed hooks instead.
-    page.evaluate("""() => {
-        window.__receiverTestHooks.getState && null;
-    }""")
-    for _ in range(10):
-        page.evaluate("window.__receiverTestHooks.beginPress('key')")
-        page.evaluate("""() => {
-            const s = window.__receiverTestHooks.getState();
-            if (s && s.pending) { s.pending.released = true; s.pending.finish(); }
-        }""")
+    page.clock.install()
+    _complete_round_via_keyboard(page)
     page.wait_for_selector("#result-view:not([hidden])", timeout=5000)
     assert page.locator("#replay-forward").is_disabled()
     for _ in range(10):
@@ -358,39 +464,42 @@ def test_tie_split_replay_and_stepping(page):
 
 
 @browser_mark
-def test_abort_long_press_lost_focus_restart_replay(page):
+def test_early_release_cancels_without_advancing(page):
     page.click("#start-btn")
     page.wait_for_selector("#round-view:not([hidden])")
-    # press then release early -> cancel, no question advance
-    page.evaluate("window.__receiverTestHooks.beginPress('key')")
+    page.evaluate("document.getElementById('hold-control').focus()")
+    page.clock.install()
     q_before = page.locator("#question-num").inner_text()
-    page.evaluate("""() => {
-        const s = window.__receiverTestHooks.getState();
-        window.__receiverTestHooks.endPress('key');
-    }""")
+    page.keyboard.down("Space")
+    page.clock.run_for(500)  # well under the 5s hold deadline
+    page.keyboard.up("Space")
     q_after = page.locator("#question-num").inner_text()
     assert q_before == q_after
-    # blur cancels a pending hold
-    page.evaluate("window.__receiverTestHooks.beginPress('key')")
+    assert page.locator("#hold-control").get_attribute("aria-pressed") == "false"
+
+
+@browser_mark
+def test_blur_cancels_only_the_pressed_owner(page):
+    page.click("#start-btn")
+    page.wait_for_selector("#round-view:not([hidden])")
+    page.evaluate("document.getElementById('hold-control').focus()")
+    page.keyboard.down("Space")
+    assert page.locator("#hold-control").get_attribute("aria-pressed") == "true"
+    page.dispatch_event("body", "blur")
     page.evaluate("window.dispatchEvent(new Event('blur'))")
-    state_pending = page.evaluate("window.__receiverTestHooks.getState().pending")
-    assert state_pending is None
-    # Stop discards the round back to preset view
+    assert page.locator("#hold-control").get_attribute("aria-pressed") == "false"
+    page.keyboard.up("Space")  # harmless: no matching owner remains
+    # Stop discards the round back to preset view, with no stray timers.
     page.click("#stop-btn")
     page.wait_for_selector("#preset-view:not([hidden])")
-    assert page.evaluate("window.__receiverTestHooks.getState()") is None
 
 
 @browser_mark
 def test_no_network_calls_no_storage_access(page):
     page.click("#start-btn")
     page.wait_for_selector("#round-view:not([hidden])")
-    for _ in range(10):
-        page.evaluate("window.__receiverTestHooks.beginPress('key')")
-        page.evaluate("""() => {
-            const s = window.__receiverTestHooks.getState();
-            if (s && s.pending) { s.pending.released = true; s.pending.finish(); }
-        }""")
+    page.clock.install()
+    _complete_round_via_keyboard(page)
     page.wait_for_selector("#result-view:not([hidden])", timeout=5000)
     non_file_requests = [u for u in page._test_requests if not u.startswith("file://")]
     assert non_file_requests == []
@@ -412,3 +521,39 @@ def test_space_default_prevented_on_hold_control(page):
         return ev.defaultPrevented;
     }""")
     assert prevented is True
+
+
+@browser_mark
+def test_home_control_switches_back_to_opener_tab_when_present(page):
+    page.click("#start-btn")
+    page.wait_for_selector("#round-view:not([hidden])")
+    page.evaluate("""() => {
+        window.__openerFocused = false;
+        window.__closed = false;
+        window.opener = { closed: false, focus: () => { window.__openerFocused = true; } };
+        window.close = () => { window.__closed = true; };
+    }""")
+    page.click("#home-link")
+    focused = page.evaluate("window.__openerFocused")
+    closed = page.evaluate("window.__closed")
+    assert focused is True
+    assert closed is True
+
+
+@browser_mark
+def test_mid_round_rng_failure_routes_to_unavailable_screen(page):
+    # Simulate a mid-round RNG exception (review 10 §3): the round must be
+    # discarded and the unavailable screen shown, never left half-active.
+    page.click("#start-btn")
+    page.wait_for_selector("#round-view:not([hidden])")
+    page.evaluate("""() => {
+        window.crypto.getRandomValues = () => { throw new Error('no_randomness'); };
+    }""")
+    page.evaluate("document.getElementById('hold-control').focus()")
+    page.clock.install()
+    page.keyboard.down("Space")
+    page.clock.run_for(HOLD_MS)
+    page.keyboard.up("Space")
+    page.wait_for_selector("#unavailable-view:not([hidden])", timeout=5000)
+    assert page.locator("#unavailable-message").inner_text() == "Simulation unavailable"
+    assert page.locator("#round-view").is_hidden()

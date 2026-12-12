@@ -14,14 +14,18 @@
   #banner { background:var(--band); color:var(--word); padding:0.6rem 1rem; text-align:center; font-size:0.85rem; }
   button { font:inherit; color:var(--word); background:transparent; border:1px solid var(--line);
     border-radius:0.25rem; min-height:44px; padding:0.4rem 1rem; cursor:pointer; }
-  button:focus-visible, a:focus-visible { outline:2px solid #fff; outline-offset:3px; }
+  button:focus-visible, a:focus-visible, #hold-control:focus-visible { outline:2px solid #fff; outline-offset:3px; }
   button[aria-pressed="true"] { border-color:var(--way); color:var(--way); }
   button:disabled { opacity:0.4; cursor:default; }
-  main { flex:1; display:flex; flex-direction:column; align-items:center; gap:1rem; padding:1rem; }
+  main { flex:1; display:flex; flex-direction:column; align-items:center; gap:1rem; padding:1rem; width:100%;
+    max-width:40rem; margin:0 auto; box-sizing:border-box; }
+  @media (max-width: 480px) { #lists, #replay-detail { gap:1rem; } #hold-control { width:90vw; } }
   header, footer { display:flex; gap:0.6rem; justify-content:center; align-items:center; flex-wrap:wrap; padding:0.6rem; }
-  #lists { display:flex; gap:2rem; flex-wrap:wrap; justify-content:center; }
-  #lists ul { list-style:none; margin:0; padding:0; text-align:center; }
-  #lists li { padding:0.1rem 0; }
+  #lists, #replay-detail { display:flex; gap:2rem; flex-wrap:wrap; justify-content:center; width:100%; }
+  #lists ul, #replay-detail ul { list-style:none; margin:0; padding:0; text-align:center; }
+  #lists li, #replay-detail li { padding:0.1rem 0; }
+  .list-label { font-size:0.85rem; text-transform:uppercase; letter-spacing:0.08em; color:var(--word); margin:0 0 0.3rem; text-align:center; }
+  .list-col { min-width:7rem; }
   #hold-control { width:min(16rem, 80vw); min-height:8rem; border:1px solid var(--line); border-radius:0.5rem;
     display:flex; flex-direction:column; align-items:center; justify-content:center; cursor:pointer; outline:none;
     touch-action:none; user-select:none; -webkit-user-select:none; }
@@ -48,8 +52,8 @@
     <section id="round-view" hidden>
       <p id="target-word"></p>
       <div id="lists">
-        <ul id="hi-list" aria-label="HI"></ul>
-        <ul id="lo-list" aria-label="LO"></ul>
+        <div class="list-col"><h2 class="list-label">HI</h2><ul id="hi-list" aria-label="HI"></ul></div>
+        <div class="list-col"><h2 class="list-label">LO</h2><ul id="lo-list" aria-label="LO"></ul></div>
       </div>
       <p id="status-line"><span id="question-num"></span> &middot; <span id="elapsed-time"></span></p>
       <div id="hold-control" tabindex="0" role="button" aria-pressed="false" aria-label="hold">hold</div>
@@ -66,6 +70,12 @@
         <span id="replay-step-label"></span>
         <button id="replay-forward" type="button">later split &rarr;</button>
       </div>
+      <div id="replay-detail">
+        <div class="list-col"><h3 class="list-label">HI</h3><ul id="replay-hi-list"></ul></div>
+        <div class="list-col"><h3 class="list-label">LO</h3><ul id="replay-lo-list"></ul></div>
+      </div>
+      <p id="replay-share-line">assigned word share &middot; before <span id="replay-before-share"></span>
+        &middot; after <span id="replay-after-share"></span></p>
     </section>
     <section id="unavailable-view" hidden>
       <p id="unavailable-message">Simulation unavailable</p>
@@ -74,7 +84,7 @@
   <footer>
     <button id="stop-btn" type="button">Stop</button>
     <button id="restart-btn" type="button" hidden>Restart</button>
-    <a id="home-link" href="/" target="_blank" rel="noopener noreferrer">Home</a>
+    <button id="home-link" type="button">Home</button>
   </footer>
 </div>
 <script id="decoder-core">
@@ -223,9 +233,39 @@
     return a;
   }
 
+  const TRACE_CODEBOOK_VERSION = 1;
+
+  // Throws a descriptive Error if trace is not a well-formed, replayable
+  // round. Never partially trusts a malformed trace (review 10 §3).
+  function validateTrace(trace) {
+    if (!trace || typeof trace !== "object") throw new Error("bad_trace");
+    if (trace.codebookVersion !== TRACE_CODEBOOK_VERSION) throw new Error("bad_version");
+    if (!Object.prototype.hasOwnProperty.call(PRESETS, trace.preset)) throw new Error("bad_preset");
+    const perms = trace.permutations, coins = trace.coins, bits = trace.bits;
+    if (!Array.isArray(perms) || !Array.isArray(coins) || !Array.isArray(bits)) throw new Error("bad_shape");
+    if (perms.length !== QUESTIONS || coins.length !== QUESTIONS || bits.length !== QUESTIONS) {
+      throw new Error("bad_length");
+    }
+    const expected = new Set([...Array(N_WORDS).keys()]);
+    for (const perm of perms) {
+      if (!Array.isArray(perm) || perm.length !== N_WORDS) throw new Error("bad_permutation");
+      const seen = new Set(perm);
+      if (seen.size !== N_WORDS || ![...seen].every((v) => expected.has(v))) throw new Error("bad_permutation");
+    }
+    for (const coin of coins) {
+      if (coin !== 0 && coin !== 1) throw new Error("bad_coin");
+    }
+    for (const row of bits) {
+      if (!Array.isArray(row) || row.length !== BITS_PER_HOLD) throw new Error("bad_bits");
+      if (!row.every((b) => b === 0 || b === 1)) throw new Error("bad_bits");
+    }
+    return true;
+  }
+
   // Replays all questions from a saved trace (permutations, coins, bits),
   // recomputing partitions/weights deterministically. Never regenerates bits.
   function replay(trace) {
+    validateTrace(trace);
     const q = presetQ(trace.preset);
     const weights = new Array(N_WORDS).fill(1n);
     const steps = [];
@@ -243,7 +283,7 @@
     CODEBOOK, N_WORDS, QUESTIONS, HOLD_MS, BITS_PER_HOLD, PRESETS,
     presetQ, splitQuestion, labelSides, updateWeights, shareOf,
     groupedRanks, allTied, scoringRanks, simulateBits,
-    cryptoRandInt, cryptoPermutation, replay,
+    cryptoRandInt, cryptoPermutation, replay, validateTrace,
   };
 })(typeof window !== "undefined" ? window : globalThis);
 if (typeof module !== "undefined" && module.exports) module.exports = globalThis.ReceiverCore;
@@ -260,7 +300,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
   let replayStep = 0;
   let finishedTrace = null;
 
+  // Any thrown fault (bad randomness, a malformed trace, an exception mid
+  // round) must route through this single cleanup path (review 10 §3): drop
+  // the round, release timers/listeners tied to it, show "unavailable".
   function unavailable(message) {
+    clearPending();
+    if (state && state.tickHandle) cancelAnimationFrame(state.tickHandle);
     state = null;
     $("preset-view").hidden = true;
     $("round-view").hidden = true;
@@ -271,6 +316,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
   }
 
   function showPresetView() {
+    clearPending();
+    if (state && state.tickHandle) cancelAnimationFrame(state.tickHandle);
     state = null; finishedTrace = null;
     $("preset-view").hidden = false;
     $("round-view").hidden = true;
@@ -286,11 +333,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
     });
   });
 
-  function renderLists() {
+  function sidesToWordLists(partition) {
     const words = C.CODEBOOK.slice().sort();
-    const hiWords = new Set(state.partition.HI.map((i) => C.CODEBOOK[i]));
-    $("hi-list").innerHTML = words.filter((w) => hiWords.has(w)).map((w) => `<li>${w}</li>`).join("");
-    $("lo-list").innerHTML = words.filter((w) => !hiWords.has(w)).map((w) => `<li>${w}</li>`).join("");
+    const hiWords = new Set(partition.HI.map((i) => C.CODEBOOK[i]));
+    return {
+      hi: words.filter((w) => hiWords.has(w)),
+      lo: words.filter((w) => !hiWords.has(w)),
+    };
+  }
+
+  function renderLists() {
+    const { hi, lo } = sidesToWordLists(state.partition);
+    $("hi-list").innerHTML = hi.map((w) => `<li>${w}</li>`).join("");
+    $("lo-list").innerHTML = lo.map((w) => `<li>${w}</li>`).join("");
   }
 
   function startQuestion() {
@@ -315,23 +370,44 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
     tickElapsed();
   }
 
-  function cancelHold() {
-    if (!state || state.pending === null) return;
+  // Clears any outstanding timer/raf for the current attempt and drops it,
+  // without touching the question/weights (used by cancel and by the single
+  // cleanup paths above). Safe to call with no pending attempt.
+  function clearPending() {
+    if (!state || !state.pending) return;
     clearTimeout(state.pending.timer);
     state.pending.cancelled = true;
     state.pending = null;
+    state.owner = null;
     $("hold-control").setAttribute("aria-pressed", "false");
+  }
+
+  function cancelHold() {
+    if (!state || !state.pending) return;
+    clearPending();
   }
 
   function completeHold(bits) {
     if (!state) return;
-    state.bits.push(bits);
-    state.q += 1;
-    $("hold-control").setAttribute("aria-pressed", "false");
-    if (state.q >= C.QUESTIONS) return finishRound();
-    startQuestion();
+    try {
+      const q = C.presetQ(preset);
+      // Apply the exact same update to the live weights that replay will
+      // apply, before advancing (review 10 §3): live and replay must match.
+      C.updateWeights(state.weights, state.partition, bits, q);
+      state.bits.push(bits);
+      state.q += 1;
+      $("hold-control").setAttribute("aria-pressed", "false");
+      if (state.q >= C.QUESTIONS) return finishRound();
+      startQuestion();
+    } catch (err) {
+      unavailable("Simulation unavailable");
+    }
   }
 
+  // One owner, one deadline per attempt (review 10 §2). `pending.deadlineHit`
+  // is set when the timer fires; completion only happens once both the
+  // deadline has been reached AND the owner has released (or the release
+  // arrives after the deadline already fired).
   function beginPress(owner) {
     if (!state || state.pending !== null || state.owner !== null) return;
     if (document.hidden) return;
@@ -341,30 +417,35 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
     const q = C.presetQ(preset);
     const side = state.partition.HI.includes(target) ? 1 : 0;
     const deadline = performance.now() + C.HOLD_MS;
-    const pending = { cancelled: false, released: false, done: false, timer: null };
+    const pending = {
+      owner, cancelled: false, released: false, done: false, deadlineHit: false, timer: null, deadline,
+    };
     const finish = () => {
       if (pending.cancelled || pending.done) return;
       pending.done = true;
       state.owner = null;
       state.pending = null;
-      const bits = C.simulateBits(side, q, (b) => C.cryptoRandInt(b));
-      completeHold(bits);
+      try {
+        const bits = C.simulateBits(side, q, (b) => C.cryptoRandInt(b));
+        completeHold(bits);
+      } catch (err) {
+        unavailable("Simulation unavailable");
+      }
     };
-    pending.timer = setTimeout(() => {
-      if (performance.now() >= deadline - 1 && pending.released) finish();
-      else if (performance.now() >= deadline) { /* fires late: still complete once */ finish(); }
-    }, C.HOLD_MS);
     pending.finish = finish;
-    pending.deadline = deadline;
+    pending.timer = setTimeout(() => {
+      pending.deadlineHit = true;
+      if (pending.released) finish();
+      // else: wait for endPress(owner) to call finish once released.
+    }, C.HOLD_MS);
     state.pending = pending;
   }
 
   function endPress(owner) {
-    if (!state || !state.pending || state.owner !== owner) return;
+    if (!state || !state.pending || state.pending.owner !== owner) return;
     const pending = state.pending;
     pending.released = true;
-    if (performance.now() >= pending.deadline) {
-      clearTimeout(pending.timer);
+    if (pending.deadlineHit) {
       pending.finish();
     } else {
       // Early release cancels without consuming randomness; require a fresh press.
@@ -376,15 +457,24 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
     }
   }
 
+  // Capture loss / blur only cancel the attempt they belong to, never a
+  // different, newer attempt (review 10 §2).
+  function cancelOwner(owner) {
+    if (!state || !state.pending || state.pending.owner !== owner) return;
+    clearPending();
+  }
+
   const holdEl = $("hold-control");
   holdEl.addEventListener("pointerdown", (e) => {
     e.preventDefault();
+    const owner = "pointer:" + e.pointerId;
     try { holdEl.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-    beginPress("pointer:" + e.pointerId);
+    beginPress(owner);
   });
   holdEl.addEventListener("pointerup", (e) => endPress("pointer:" + e.pointerId));
-  holdEl.addEventListener("pointercancel", () => cancelHold());
-  holdEl.addEventListener("lostpointercapture", () => cancelHold());
+  holdEl.addEventListener("pointercancel", (e) => cancelOwner("pointer:" + e.pointerId));
+  holdEl.addEventListener("lostpointercapture", (e) => cancelOwner("pointer:" + e.pointerId));
+  holdEl.addEventListener("blur", () => { if (state && state.pending) cancelPending(); });
   document.addEventListener("keydown", (e) => {
     if (e.code !== "Space" || e.repeat) return;
     if (document.activeElement !== holdEl) return;
@@ -395,21 +485,30 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
     if (e.code !== "Space") return;
     endPress("key");
   });
+  function cancelPending() { cancelHold(); }
   window.addEventListener("blur", cancelHold);
   document.addEventListener("visibilitychange", () => { if (document.hidden) cancelHold(); });
+  // Stale callbacks must not survive navigation/back-forward-cache (review 10 §2).
+  window.addEventListener("pagehide", () => { clearPending(); if (state && state.tickHandle) cancelAnimationFrame(state.tickHandle); });
 
   function finishRound() {
-    if (state.tickHandle) cancelAnimationFrame(state.tickHandle);
-    const startWeights = new Array(C.N_WORDS).fill(1n);
-    const trace = {
-      preset, codebookVersion: 1,
-      permutations: state.permutations, coins: state.coins, bits: state.bits,
-    };
-    const result = C.replay(trace);
-    finishedTrace = { trace, result, target: state.target };
-    replayStep = result.steps.length - 1;
-    state = null;
-    renderResult();
+    try {
+      if (state.tickHandle) cancelAnimationFrame(state.tickHandle);
+      const trace = {
+        preset, codebookVersion: 1,
+        permutations: state.permutations, coins: state.coins, bits: state.bits,
+      };
+      const result = C.replay(trace);
+      // The live weights and the replay weights must agree exactly.
+      const matches = result.weights.every((w, i) => w === state.weights[i]);
+      if (!matches) throw new Error("live_replay_divergence");
+      finishedTrace = { trace, result, target: state.target };
+      replayStep = result.steps.length - 1;
+      state = null;
+      renderResult();
+    } catch (err) {
+      unavailable("Simulation unavailable");
+    }
   }
 
   function renderResult() {
@@ -428,7 +527,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
   }
 
   function renderReplayStep() {
-    const { result } = finishedTrace;
+    const { result, target } = finishedTrace;
     const step = result.steps[replayStep];
     const weights = step.after;
     $("replay-step-label").textContent = `split ${replayStep + 1} of ${result.steps.length}`;
@@ -441,6 +540,15 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
       const groups = C.groupedRanks(weights);
       $("rank-body").innerHTML = groups.map((g) => `<tr><td>${g.rank}</td><td>${g.words.join(", ")}</td></tr>`).join("");
     }
+    // Show this split's HI/LO membership and the assigned word's before/after
+    // share at this step (review 10 §§2-3).
+    const { hi, lo } = sidesToWordLists(step.partition);
+    $("replay-hi-list").innerHTML = hi.map((w) => `<li>${w}</li>`).join("");
+    $("replay-lo-list").innerHTML = lo.map((w) => `<li>${w}</li>`).join("");
+    const beforeTotal = step.before.reduce((s, w) => s + w, 0n);
+    const afterTotal = step.after.reduce((s, w) => s + w, 0n);
+    $("replay-before-share").textContent = `${C.shareOf(step.before[target], beforeTotal)}%`;
+    $("replay-after-share").textContent = `${C.shareOf(step.after[target], afterTotal)}%`;
   }
 
   $("replay-back").addEventListener("click", () => { if (replayStep > 0) { replayStep -= 1; renderReplayStep(); } });
@@ -474,14 +582,25 @@ if (typeof module !== "undefined" && module.exports) module.exports = globalThis
   }
 
   $("start-btn").addEventListener("click", startRound);
-  $("stop-btn").addEventListener("click", () => { cancelHold(); showPresetView(); });
+  $("stop-btn").addEventListener("click", () => { clearPending(); showPresetView(); });
   $("restart-btn").addEventListener("click", showPresetView);
+
+  // The demo may be opened from Home in a fresh tab (so Home's tab-scoped
+  // auth token never travels into the demo). Offer to switch back to that
+  // original tab and close this one when possible, rather than silently
+  // opening a second, token-less Home tab (review 10 §§2-3).
+  $("home-link").addEventListener("click", () => {
+    if (window.opener && !window.opener.closed) {
+      try { window.opener.focus(); } catch (_) { /* ignore */ }
+      window.close();
+      return;
+    }
+    window.location.href = "/";
+  });
 
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) showPresetView();
   });
-
-  window.__receiverTestHooks = { beginPress, endPress, startRound, getState: () => state, getFinished: () => finishedTrace };
 })();
 </script>
 </body>
