@@ -23,6 +23,9 @@ typical use:
   antenna session run ID          sit: hold through the slots (stop any time, resume later)
   antenna list                    your sessions, with the next command for each
   antenna receiver                refresh personal candidates (close Home first)
+  antenna round new               create a blind word round (neutral, real samples)
+  antenna round list              see rounds and next steps
+  antenna spell --text "HI"       simulate spelling with a local language model
   antenna progress                how finished sessions went, and the running total
   antenna home                    all of this as a page in your browser
   antenna --version               version and install location
@@ -66,6 +69,17 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list", help="list sessions with status, progress and the next command to run")
     sub.add_parser("receiver", help="fit and evaluate personal candidates on closed UTC days")
+    spell = sub.add_parser("spell", help="simulate spelling with a local Ollama model")
+    spell.add_argument("--text", help="simulate this phrase instead of prompting")
+    spell.add_argument("--mode", choices=("planted", "reversed", "neutral"), default="planted")
+    pin = sub.add_parser("pin", help="create a neutral decoder pin")
+    pin.add_subparsers(dest="action", required=True).add_parser("create")
+    rounds = sub.add_parser("round", help="blind word rounds with real samples, neutral decoder")
+    actions = rounds.add_subparsers(dest="action", required=True)
+    actions.add_parser("new", help="create a blind round").add_argument("--pin", metavar="SHA256")
+    actions.add_parser("list", help="show round IDs and next steps")
+    for action in ("run", "verify", "recover", "stop", "report"):
+        actions.add_parser(action).add_argument("rid", metavar="ID")
     sub.add_parser("progress", help="how finished sessions went, one line each, plus running totals")
     tr = sub.add_parser("train", help="train with live feedback: pick HI or LO, hold as long as you like")
     tr.add_argument("--port", type=int, default=0, help="loopback port (default: any free port)")
@@ -121,6 +135,12 @@ def main(argv: list[str] | None = None) -> int:
         _parser().print_help()
         return EXIT_USAGE
     args = _parser().parse_args(argv)
+    if args.cmd == "spell":
+        from antenna.spell import run
+        try:
+            return run(args.text, args.mode)
+        except (KeyboardInterrupt, EOFError):
+            return 130
     if args.data_dir is None:
         args.data_dir = default_data_dir()
     try:
@@ -164,7 +184,41 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_VERIFY
 
 
+def _round_command(args, dd, clock):
+    from antenna import rounds
+    print(f"data: {dd.root.resolve()}", flush=True)
+    try:
+        if args.cmd == "pin":
+            print(rounds.pin(dd))
+        elif args.action == "new":
+            rid = rounds.new(dd, args.pin)
+            print(f"{rid}\nNext: antenna round run {rid}")
+        elif args.action == "list":
+            print(rounds.listing(dd))
+        elif args.action == "run":
+            if os.name != "posix":
+                ui_term.err("Use a POSIX terminal with kitty keyboard reporting.")
+                return EXIT_USAGE
+            from antenna.round_term import sit, Unsupported
+            try:
+                print(sit(rounds.run, dd, args.rid, clock))
+            except Unsupported as exc:
+                ui_term.err(f"round: {exc}. Use a POSIX terminal with kitty keyboard reporting.")
+                return EXIT_USAGE
+        else:
+            print(getattr(rounds, args.action)(dd, args.rid))
+        return 0
+    except rounds.RoundError as exc:
+        ui_term.err(f"round: {exc}")
+        return exc.exit_code
+    except KeyboardInterrupt:
+        ui_term.err("Interrupted. Check antenna round list before resuming.")
+        return EXIT_VERIFY
+
+
 def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
+    if args.cmd in ("pin", "round"):
+        return _round_command(args, dd, clock)
     if args.cmd == "list":
         return cmd_list(dd)
     if args.cmd == "receiver":

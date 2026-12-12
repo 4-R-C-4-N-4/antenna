@@ -2,6 +2,10 @@
 
 ## Status
 
+0.6 integration (`receiver-06`, base `6d2f268`): [contract](docs/receiver-06.md). Parallel branches cover neutral blind rounds, offline patterns and simulated local spelling. Parent owns terminal capture, CLI dispatch and installed verification. No model promotion.
+
+## 0.5 baseline
+
 [Receiver spec](docs/receiver-spec.md) · [review 18](docs/reviews/codex-review-18.md): GREEN with minor fixes. Draft v2 incorporates the hold lifecycle, Home isolation and replay fixture requirements. Integration branch `receiver-r01` (base `b7e3594`, 378 baseline tests passed locally). R0 integrated. [Code review 14](docs/reviews/codex-code-review-14.md): SHIP after replay, timer and focus corrections. Local Python 3.12 suite with Node, Playwright and RX_CHROMIUM: 451 passed. Fresh wheel outside checkout: Home launched three full rounds with mixed Space and pointer input, early release and replay (wall-clock Planted, controlled clock Reversed and Neutral). Neutral stayed tied at 3.125% each. No demo API requests, page errors, storage entries or disposable data changes. Hosted Tests checks are attached to the branch SHA; browser acceptance is local.
 
 [R2 design only](docs/receiver-real.md): [review 25](docs/reviews/codex-review-25.md) GREEN with atomic LF clarification applied. Isolated store, neutral-only first version; no transfer of personal fits to adaptive questions.
