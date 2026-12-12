@@ -6,6 +6,16 @@ Bump it with every change you install, add an entry here, and reinstall:
 `antenna --version`. Plans record the version that created them
 (`app_version`); resuming does not depend on it.
 
+## 0.4.2 - 2026-12-11
+
+- Calmer training page (designed with codex, gpt-6.2-astra): the bar glides
+  to each new raw tally over 180 ms instead of jumping on every bit, the
+  colour fades when it crosses to your side, the scale only grows, and the
+  numbers (one large tally, then bits and share) update about three times a
+  second in fixed-width figures. The data is unchanged: no averaging, every
+  bit counts, and the final tally is shown exactly when a hold ends. Reduced
+  motion: no easing, figures every 0.75 s.
+
 ## 0.4.1 - 2026-12-11
 
 Fixes from codex code review 8 (SHIP after fixes):

@@ -22,13 +22,21 @@
   #meter { position:relative; width:min(7rem, 22vw); height:100%; max-height:70vh; min-height:12rem; }
   #shade, #band, #barfill, #mid { position:absolute; left:0; right:0; }
   #shade { background:var(--shade); }
-  #band { background:var(--band); }
+  #band { inset-block:0; background:var(--band); transform:scaleY(0); }
   #mid { height:2px; top:50%; margin-top:-1px; background:var(--line); }
-  #barfill { background:var(--against); }
+  #barfill { top:50%; height:50%; transform-origin:center top; transform:scaleY(0); background:var(--against); }
   #barfill.way { background:var(--way); }
-  #label { position:absolute; left:calc(100% + 0.75rem); top:50%; transform:translateY(-50%); white-space:nowrap;
-    color:var(--faint); font-size:0.9rem; }
+  @media (prefers-reduced-motion: no-preference) {
+    #meter.glide #barfill { transition:transform 180ms ease-out, background-color 300ms linear; }
+    #meter.glide #band { transition:transform 180ms ease-out; }
+  }
   #readout { text-align:center; padding:0.5rem 1rem 0; min-height:4.6rem; }
+  #numbers { margin:0 0 0.35rem; font-variant-numeric:tabular-nums; }
+  #numbers span { display:inline-block; text-align:right; }
+  #tally { width:6ch; color:var(--word); font-size:clamp(1.5rem, 4vh, 2rem); font-weight:600; }
+  #details { display:block; color:var(--faint); }
+  #bits { width:5ch; }
+  #share { width:6ch; }
   #live { color:var(--word); font-size:clamp(1.1rem, 3vh, 1.5rem); font-variant-numeric:tabular-nums; margin:0; }
   #result, #sitting, #status, #hint { margin:0.3rem 0 0; font-variant-numeric:tabular-nums; }
   #sitting, #hint { color:var(--faint); }
@@ -47,10 +55,12 @@
   <main id="surface" tabindex="-1">
     <div id="meter" aria-hidden="true">
       <div id="shade"></div><div id="band"></div><div id="barfill"></div><div id="mid"></div>
-      <div id="label"></div>
     </div>
   </main>
   <section id="readout">
+    <p id="numbers" hidden><span id="tally"></span> your way
+      <small id="details"><span id="bits"></span> bits · <span id="share"></span></small>
+    </p>
     <p id="live" role="status">Connecting…</p>
     <p id="result"></p>
     <p id="status"></p>
@@ -66,6 +76,10 @@
 </div>
 <script>
 "use strict";
+// Every holding view contributes to the scale. Each frame uses the latest raw walk
+// and luck band as its endpoints. CSS eases their positions and fades the accent.
+// Read the figures together every 333 ms (every 750 ms with reduced motion).
+// At release, snap the meter and figures to the last bit before acknowledging the next view.
 (function () {
   const frag = location.hash.slice(1);
   const homeIdx = frag.indexOf("&home=");
@@ -81,7 +95,9 @@
   let client = null, ended = false, lost = false;
   let rendered = 0, armed = 0, latest = 0, n = 0;
   let view = null;               // the latest armed/ended view
-  let scale = 40, maxAbs = 0, holding = false, barTarget = null;
+  let scale = 40, holding = false, barTarget = null;
+  let holdView = null, paintedView = null, frame = null, nextFiguresAt = 0;
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const canHold = () => !ended && !lost && !document.hidden && armed > 0 && rendered === armed
     && view && view.target !== "" && document.activeElement !== $("note");
 
@@ -108,32 +124,48 @@
     if (ended || lost) return;
     lost = true;
     streamController.abort();
+    if (holding) finishMeter();
     $("live").textContent = "disconnected";
     $("hint").textContent = homePort ? "" : "run the command again";
     homeButton();
   }
 
   // --- the bar ---------------------------------------------------------------
-  function drawBar(target, steps, walk) {
-    const up = target === "HI";
-    const half = 50;                                         // percent of the meter's height
-    const pos = (v) => 50 - half * Math.max(-1, Math.min(1, v / scale));
-    $("shade").style.top = up ? "0" : "50%";
-    $("shade").style.height = target ? "50%" : "0";
-    const b = 1.96 * Math.sqrt(steps);
-    $("band").style.top = pos(b) + "%";
-    $("band").style.height = (pos(-b) - pos(b)) + "%";
-    const y = pos(walk);
-    $("barfill").style.top = Math.min(50, y) + "%";
-    $("barfill").style.height = Math.abs(50 - y) + "%";
-    const mine = target && (up ? walk > 0 : walk < 0);
-    $("barfill").className = mine ? "way" : "";
-    const towards = target ? (up ? walk : -walk) : 0;
-    $("label").textContent = steps ? (towards > 0 ? "+" : "") + towards : "";
+  const bandRadius = (steps) => 1.96 * Math.sqrt(steps);
+  const towardsTarget = (v) => v.target === "HI" ? v.walk : -v.walk;
+
+  function drawMeter(v) {
+    $("barfill").style.transform = `scaleY(${-v.walk / scale})`;
+    $("band").style.transform = `scaleY(${bandRadius(v.n) / scale})`;
+    $("barfill").classList.toggle("way", towardsTarget(v) > 0);
   }
-  function rescale(steps, walk) {
-    maxAbs = Math.max(maxAbs, Math.abs(walk));
-    scale = Math.max(scale, 40, 1.25 * maxAbs, 1.25 * 1.96 * Math.sqrt(steps));
+  function drawFigures(v) {
+    const towards = towardsTarget(v);
+    $("tally").textContent = (towards > 0 ? "+" : "") + towards;
+    $("bits").textContent = String(v.n);
+    $("share").textContent = pct((v.n + towards) / 2, v.n);
+    $("numbers").hidden = false;
+  }
+  function paintHold(now) {
+    frame = null;
+    if (holdView !== paintedView) {
+      $("meter").classList.toggle("glide", paintedView !== null);
+      drawMeter(holdView);
+      paintedView = holdView;
+    }
+    if (now >= nextFiguresAt) {
+      drawFigures(holdView);
+      nextFiguresAt = now + (reducedMotion.matches ? 750 : 333);
+    } else {
+      frame = requestAnimationFrame(paintHold);
+    }
+  }
+  function finishMeter() {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    $("meter").classList.remove("glide");
+    drawMeter(holdView);
+    drawFigures(holdView);
   }
 
   function setTargetButtons(t) {
@@ -145,6 +177,7 @@
     view = v;
     setTargetButtons(v.target);
     $("hi").disabled = $("lo").disabled = v.ended;
+    if (holding) finishMeter();
     holding = false;
     const last = v.last;
     if (last) {
@@ -170,16 +203,27 @@
     $("hint").textContent = v.target ? "hold space, or press and hold the bar · ↑ / ↓ to switch · esc to stop"
       : "↑ or H for HI, ↓ or L for LO";
     // Keep the last hold's final position on screen; reset only when the target changes.
-    if (v.target !== barTarget) { barTarget = v.target; drawBar(v.target, 0, 0); }
+    if (v.target !== barTarget) {
+      barTarget = v.target;
+      $("shade").style.top = v.target === "HI" ? "0" : "50%";
+      $("shade").style.height = v.target ? "50%" : "0";
+      drawMeter({ target:v.target, n:0, walk:0 });
+      $("numbers").hidden = true;
+    }
   }
 
   function renderHolding(v) {
-    if (!holding) { holding = true; scale = 40; maxAbs = 0; barTarget = v.target; $("felt").hidden = true; $("note").hidden = true; $("save").hidden = true; }
-    rescale(v.n, v.walk);
-    drawBar(v.target, v.n, v.walk);
-    const towards = v.target === "HI" ? v.walk : -v.walk;
-    const matches = (v.n + towards) / 2;
-    $("live").textContent = `${towards > 0 ? "+" : ""}${towards} your way · ${v.n} bits · ${pct(matches, v.n)}`;
+    if (!holding) {
+      holding = true;
+      scale = 40;
+      paintedView = null;
+      nextFiguresAt = 0;
+      $("felt").hidden = $("note").hidden = $("save").hidden = true;
+      $("live").textContent = `holding for ${v.target}`;
+    }
+    scale = Math.max(scale, 1.25 * Math.abs(v.walk), 1.25 * bandRadius(v.n));
+    holdView = v;
+    if (frame === null) frame = requestAnimationFrame(paintHold);
   }
 
   const streamController = new AbortController();
