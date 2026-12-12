@@ -143,6 +143,10 @@ def chain_errors(state: LogState, session: str | None = None) -> list[str]:
     return errors
 
 
+def _write_checked(fh, data: bytes) -> int:
+    return fh.write(data)
+
+
 def mkdirs_durable(path: Path) -> None:
     """Create a directory and any missing parents, fsyncing each new entry's parent."""
     missing = []
@@ -336,18 +340,24 @@ class DataDir:
         ``exclusive`` an existing file is never replaced.
         """
         mkdirs_durable(path.parent)
-        tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        if exclusive:
-            try:
-                os.link(tmp, path)  # fails if path exists
-            finally:
-                os.unlink(tmp)
-        else:
-            os.replace(tmp, path)
+        import tempfile
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.tmp-", dir=path.parent)
+        tmp = Path(name)
+        try:
+            with os.fdopen(fd, "w+b") as fh:
+                if _write_checked(fh, data) != len(data):
+                    raise OSError("short atomic write")
+                fh.flush()
+                fh.seek(0)
+                if fh.read() != data:
+                    raise OSError("atomic read-back mismatch")
+                os.fsync(fh.fileno())
+            if exclusive:
+                os.link(tmp, path)
+            else:
+                os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
         self.sync_dir_chain(path)
 
     def sync_dir_chain(self, path: Path) -> None:

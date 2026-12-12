@@ -65,6 +65,10 @@ def update(
     lo_set = set(lo)
     if hi_set & lo_set:
         raise ValueError("hi and lo overlap")
+    if (not hi or not lo or len(hi) + len(lo) != len(weights)
+            or any(type(i) is not int for i in hi + lo)
+            or hi_set | lo_set != set(range(len(weights)))):
+        raise ValueError("partition must cover each index exactly once")
     out = list(weights)
     for i in range(len(out)):
         if i in hi_set:

@@ -149,14 +149,23 @@ def validate(dd: DataDir, rid: str, *, repair: bool = False) -> bool:
     if errs:
         if not torn_only:
             raise CheckpointError(f"checkpoint chain damaged: {errs[0]}")
-        _torn_repair_record(state)  # raises CheckpointError if the torn tail isn't a valid record
+        tail = _torn_repair_record(state)
+        if not all(_schema_ok(rec) for rec in state.good_records):
+            raise CheckpointError("malformed checkpoint prefix")
+        target = tail["target_session"]
+        import re
+        if not re.fullmatch(r"r2-[0-9a-f]{32}", target):
+            raise CheckpointError("invalid checkpoint target")
+        for key, log in (("public", dd.public_path(target)), ("vault", _vault_file(dd, target))):
+            stream = read_log(log)
+            ref = tail[key]
+            if (chain_errors(stream, target) or ref["seq"] >= len(stream.good_records)
+                    or stream.good_records[ref["seq"]]["hash"] != ref["hash"]):
+                raise CheckpointError("checkpoint tail references invalid heads")
         if not repair:
             return False
         _repair_missing_lf(dd, state)
-        state = read_log(path)
-        errs = chain_errors(state, CHECKPOINT_SESSION)
-        if errs:
-            raise CheckpointError(f"checkpoint chain damaged after repair: {errs[0]}")
+        return validate(dd, rid)
 
     records = state.good_records
     for r in records:
@@ -185,8 +194,9 @@ def validate(dd: DataDir, rid: str, *, repair: bool = False) -> bool:
         if actual["hash"] != claimed["hash"]:
             raise CheckpointError(f"checkpoint for {rid} references a mismatched {name} head")
 
-    check_ref(pub_records, claimed_pub, "public")
-    check_ref(vault_records, claimed_vault, "vault")
+    for checkpoint in rid_checkpoints:
+        check_ref(pub_records, checkpoint["public"], "public")
+        check_ref(vault_records, checkpoint["vault"], "vault")
 
     up_to_date = (
         pub_head["seq"] == claimed_pub["seq"]
