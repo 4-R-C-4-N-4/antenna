@@ -54,6 +54,24 @@ def _home_page_bytes() -> bytes:
     return resources.files("antenna").joinpath("web/home.html").read_bytes()
 
 
+# Section 3: the receiver demo is self-contained and gets no network access
+# of its own, so its CSP tightens Home's connect-src to 'none'.
+RECEIVER_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
+
+def _receiver_page_bytes() -> bytes:
+    """Read the packaged receiver demo page lazily, on every request.
+
+    Never cached at ``HomeServer`` construction: the page is a separate
+    worker's deliverable, so Home must start and serve its other routes
+    even on a build where ``web/receiver.html`` does not exist yet.
+    """
+    return resources.files("antenna").joinpath("web/receiver.html").read_bytes()
+
+
 class HomeServer:
     def __init__(self, dd: DataDir, cfg, clock, port: int = 0):
         self.dd = dd
@@ -381,6 +399,8 @@ class HomeServer:
                     return self._reject_unread(400)
                 if path == "/":
                     return self._send_page()
+                if path == "/receiver":
+                    return self._send_receiver()
                 if path == "/api/state":
                     try:
                         state = hs._state()
@@ -404,6 +424,27 @@ class HomeServer:
                 self.send_header("Content-Length", str(len(hs.page)))
                 self.end_headers()
                 self.wfile.write(hs.page)
+
+            def _send_receiver(self):
+                # Section 3: token-free static GET, outside worker dispatch
+                # and session reservation -- Host and empty-body checks
+                # already ran above, same as for "/". Read lazily so a
+                # missing packaged page (a separate worker's deliverable)
+                # never prevents Home itself from starting or serving.
+                try:
+                    page = _receiver_page_bytes()
+                except FileNotFoundError:
+                    return self._send(404)
+                self.send_response(200)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Security-Policy", RECEIVER_CSP)
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
 
             @track_response
             def do_OPTIONS(self) -> None:

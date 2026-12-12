@@ -16,6 +16,16 @@ then a test against chance; not part of the experiment's data).
 - [docs/psychic-antenna-survey.pdf](docs/psychic-antenna-survey.pdf):
   research background (Schmidt, SRI/Stargate, PEAR, GCP)
 
+## Receiver
+
+- `antenna home` → **Try receiver · simulated**. Find the assigned word in HI or LO and hold Space or the hold control until “release now”, then release. After ten questions you can replay the changing word weights. Planted and Reversed put the answer into synthetic bits; Neutral leaves every word tied. This demo never trains a model or measures your ability.
+- Close Home, then run `antenna receiver` to fit personal candidates and check earlier versions. This runs locally on demand, not as a daemon. It uses finished blind sessions from **closed UTC days** only. Live Train, demo, delayed feedback and sessions crossing UTC midnight are excluded. A fresh installation needs a finished blind session containing both HI and LO.
+- Repeat a blind plan with the same hold length, bit rate and prior during the **seven UTC days after** a candidate freezes. Run `antenna receiver` again after the day closes. It scores the earlier fit and automatically fits new candidates to new history. No new inputs means no new version. The freeze day itself is not an evaluation day.
+- Fitted rates describe the past. “Not tested yet” means no matching later day has been scored. On later days compare loss (lower is better) for chance, simple tally and the early/late model. Overlapping development windows are not independent evidence. Nothing is activated, no LLM is trained, and real word reception is not implemented.
+- Keep `models/personal/` and `receiver-catalog/` with your data when backing up. If verification fails, run `antenna verify-log` and restore any lost files from the same backup rather than resetting a freeze date.
+
+See [receiver goals](RECEIVER-GOALS.md), [demo](docs/receiver-spec.md) and [learning contract](docs/receiver-learning.md).
+
 ## Phase 0: measurement
 
 Requires Python 3.12+. The default sitting UI opens in a browser;
