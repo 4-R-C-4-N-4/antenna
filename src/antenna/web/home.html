@@ -63,6 +63,7 @@
   <header>
     <h1>antenna</h1>
     <span id="dir"></span>
+    <a id="receiver-link" target="_blank" rel="noopener noreferrer">Try receiver &middot; simulated</a>
     <button id="quit" type="button" class="danger">Quit</button>
   </header>
   <p id="banner" hidden></p>
@@ -148,6 +149,7 @@
 "use strict";
 (function () {
   const $ = (id) => document.getElementById(id);
+  $("receiver-link")["href"] = "/receiver";  // fixed literal: never derived from server data
   const KEY = "antenna-home-token";
   const frag = location.hash.slice(1);
   if (frag) { sessionStorage.setItem(KEY, frag); history.replaceState(null, "", location.pathname); }
