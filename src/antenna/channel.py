@@ -96,3 +96,62 @@ def calibrate(dd: DataDir, until: date, prior: tuple[int, int], clock: Clock) ->
     if not path.exists() or path.read_bytes() != data:
         dd.write_atomic(path, data)  # complete file under its final name, or a damaged one replaced
     return CalibrationResult(path, payload, skipped, summaries)
+
+
+@dataclass
+class Sample:
+    day: date
+    group: tuple[str, int, int, int, int]
+    pin: dict[str, str]
+    rows: list[tuple[str, int]]
+
+
+def blind_samples(dd: DataDir, today: date) -> tuple[dict[str, Sample], list[str]]:
+    """Trusted R1 adapter. Withhold the entire report on integrity failures."""
+    from collections import Counter
+    from antenna.verify import checkpoint_log_errors
+
+    if checkpoint_log_errors(dd):
+        raise CalibrationError("damaged checkpoint log")
+    ids = set(dd.session_ids())
+    if set(dd.checkpoint_targets()) - ids or dd.orphan_vaults():
+        raise CalibrationError("missing session log or orphan vault")
+    samples, notes = {}, []
+    for sid in sorted(ids):
+        chk = verify_session(dd, sid)
+        if chk.errors or chk.needs or chk.public is None or chk.vault is None:
+            raise CalibrationError(f"{sid}: verification or recovery required; run antenna verify-log")
+        sd = load_session(chk)
+        settings = sd.plan["settings"]
+        status, reasons = sd.label()
+        if status != "confirmatory":
+            notes.append(f"{sid}: excluded ({', '.join(reasons)})")
+            continue
+        if (sd.plan["v"] != 2 or sd.key != "explicit|-|none|os_entropy"
+                or settings.get("generation") != "csprng_on_demand"
+                or settings.get("channel") != "explicit" or settings.get("mental_mode") is not None
+                or settings["hold_bits"] < 2):
+            notes.append(f"{sid}: excluded (incompatible plan)")
+            continue
+        public = chk.public.good_records
+        day = _parse_utc(public[0]["at"]).date()
+        if any(_parse_utc(r["at"]).date() != day for r in public):
+            notes.append(f"{sid}: excluded (crosses UTC day)")
+            continue
+        if day >= today:
+            notes.append(f"{sid}: excluded (UTC day not closed)")
+            continue
+        rows = []
+        for h in sd.holds:
+            slot = h["slot"]
+            label = sd.declared(slot)
+            if sd.slots[slot]["condition"] == "target" and label in (0, 1):
+                rows.append((h["bits"], label))
+        aborts = Counter(sd.declared(h["slot"]) for h in sd.aborted)
+        notes.append(f"{sid}: {len(rows)} holds, {len(sd.holds)-len(rows)} baselines; "
+                     f"aborted HI {aborts[1]}, LO {aborts[0]}, baseline {aborts[None]}")
+        if rows:
+            group = (sd.key, settings["hold_bits"], settings["bits_per_second"], *sd.prior)
+            pin = {"session": sid, "public": public[-1]["hash"], "vault": chk.vault.good_records[-1]["hash"]}
+            samples[sid] = Sample(day, group, pin, rows)
+    return samples, notes

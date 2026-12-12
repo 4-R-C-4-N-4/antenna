@@ -22,6 +22,7 @@ typical use:
   antenna plan new --quick        create a short session: 60 holds of 5 s (prints its id)
   antenna session run ID          sit: hold through the slots (stop any time, resume later)
   antenna list                    your sessions, with the next command for each
+  antenna receiver                refresh personal candidates (close Home first)
   antenna progress                how finished sessions went, and the running total
   antenna home                    all of this as a page in your browser
   antenna --version               version and install location
@@ -64,6 +65,7 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("list", help="list sessions with status, progress and the next command to run")
+    sub.add_parser("receiver", help="fit and evaluate personal candidates on closed UTC days")
     sub.add_parser("progress", help="how finished sessions went, one line each, plus running totals")
     tr = sub.add_parser("train", help="train with live feedback: pick HI or LO, hold as long as you like")
     tr.add_argument("--port", type=int, default=0, help="loopback port (default: any free port)")
@@ -136,10 +138,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from antenna.store import mkdirs_durable
 
-        if read_only:
+        if read_only or args.cmd == "receiver":
             try:
                 os.stat(dd.root)
             except FileNotFoundError:
+                if args.cmd == "receiver":
+                    print(f"data: {dd.root.resolve()}\nNot enough blind holds. Start with antenna home.")
+                    return 0
                 # Reading never creates a data directory; an absent one reads
                 # as empty. Inside an existing one, readers take the lock like
                 # everyone else (which may create the empty .lock file).
@@ -162,6 +167,17 @@ def main(argv: list[str] | None = None) -> int:
 def _dispatch(args, cfg: Config, dd: DataDir, clock) -> int:
     if args.cmd == "list":
         return cmd_list(dd)
+    if args.cmd == "receiver":
+        from antenna.learning import refresh
+        from antenna.channel import CalibrationError
+
+        print(f"data: {dd.root.resolve()}")
+        try:
+            print(refresh(dd, clock.utc_now().date()))
+        except CalibrationError as exc:
+            ui_term.err(f"receiver: {exc}")
+            return EXIT_VERIFY
+        return 0
     if args.cmd == "progress":
         return cmd_progress(dd)
     try:
