@@ -2,7 +2,15 @@
 
 ## Status
 
-[Receiver spec](docs/receiver-spec.md) · [review 18](docs/reviews/codex-review-18.md): GREEN with minor fixes. Draft v2 incorporates the hold lifecycle, Home isolation and replay fixture requirements. Integration branch `receiver-r01` (base `b7e3594`, 378 baseline tests passed locally). R0 page and Home route in separate worktrees; R1 offline contract in review, R2 design only. Next gate: installed demo and pinned candidate checks, not a claim about real performance.
+[Receiver spec](docs/receiver-spec.md) · [review 18](docs/reviews/codex-review-18.md): GREEN with minor fixes. Draft v2 incorporates the hold lifecycle, Home isolation and replay fixture requirements. Integration branch `receiver-r01` (base `b7e3594`, 378 baseline tests passed locally). R0 integrated. [Code review 14](docs/reviews/codex-code-review-14.md): SHIP after replay, timer and focus corrections. Local Python 3.12 suite with Node, Playwright and RX_CHROMIUM: 451 passed. Fresh wheel outside checkout: Home launched three full rounds with mixed Space and pointer input, early release and replay (wall-clock Planted, controlled clock Reversed and Neutral). Neutral stayed tied at 3.125% each. No demo API requests, page errors, storage entries or disposable data changes. Hosted Tests checks are attached to the branch SHA; browser acceptance is local.
+
+[R2 design only](docs/receiver-real.md): [review 25](docs/reviews/codex-review-25.md) GREEN with atomic LF clarification applied. Isolated store, neutral-only first version; no transfer of personal fits to adaptive questions.
+
+### Personal receiver · 0.5.0
+
+- [Learning contract](docs/receiver-learning.md): spec review 19 blocked on missing logs and freeze resets; 20 GREEN with marker clarification applied. Code review 9 SHIP after fixes: lock missing-home path and retry directory sync after partial publication (`ccadf78`). 21 focused tests passed after extra cohort checks.
+- `python -m pytest -qs tests/test_personal.py::test_reversal` uses separate synthetic seeds 41 and 42, 200 holds each. Whole counts are deliberately balanced. Mean loss on the second draw: neutral 0.693147, tally 0.693147, two windows 0.293214 nats. The late half is constructed from the early half, so this checks sensitivity to ordering, not calibration on independent bits or real ability.
+- A staged wheel fitted the eligible local history. The repeat report was identical, original files unchanged and a matching catalog marker present. No later day available: no personal predictive result. Models remain local, inactive and excluded from the simulation.
 
 Phase 0 (measurement) uses the loopback browser sitting by default and an
 optional POSIX terminal sitting. Section 21 of spec draft v10 covers the

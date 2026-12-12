@@ -6,6 +6,11 @@ Bump it with every change you install, add an entry here, and reinstall:
 `antenna --version`. Plans record the version that created them
 (`app_version`); resuming does not depend on it.
 
+## 0.5.0 - 2026-12-12
+
+- Home: local 32-word receiver simulation with three signal presets and replay.
+- `antenna receiver`: fit and evaluate frozen personal candidates on verified blind history. No activation or changes to measured logs.
+
 ## 0.4.2 - 2026-12-11
 
 - Calmer training page (designed with codex, gpt-6.2-astra): the bar glides
