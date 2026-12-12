@@ -1,19 +1,12 @@
 """R0 Home launcher + static handler for /receiver (spec sections 1-4, review 18).
 
-The actual self-contained ``src/antenna/web/receiver.html`` is a separate
-worker's deliverable and is not committed here. Tests that need a real page
-body read whatever asset is present on disk at that packaged path (placed
-there untracked, out of band, for local runs) and skip if it is absent.
-Tests that need the "page not shipped yet" behaviour monkeypatch
-``antenna.home._receiver_page_bytes`` to raise ``FileNotFoundError`` instead
-of relying on (or mutating) the real file's presence on disk.
+Exercise the packaged page; monkeypatch only the absent-file case.
 """
 
 from __future__ import annotations
 
 import http.client
 import json
-import subprocess
 from importlib import resources
 from pathlib import Path
 
@@ -43,15 +36,8 @@ def missing_receiver_page(monkeypatch):
 
 @pytest.fixture
 def receiver_asset():
-    """The real receiver.html, read from the packaged path on disk.
-
-    That file is a separate worker's deliverable and is never committed to
-    this repo; it is expected to be placed untracked at the packaged path
-    for local test runs. Skips cleanly if it is not present.
-    """
     path = _receiver_html_path()
-    if not path.exists():
-        pytest.skip("real web/receiver.html not present on disk for this run")
+    assert path.is_file()
     return path
 
 
@@ -117,7 +103,7 @@ def test_receiver_served_token_free_with_headers(hs, receiver_asset):
     assert r.status == 200
     assert body == receiver_asset.read_bytes()
     assert b"<title>antenna receiver" in body
-    assert b"window.__receiverTestHooks" in body
+    assert b'id="hold-control"' in body
     assert r.getheader("Cache-Control") == "no-store"
     csp = r.getheader("Content-Security-Policy") or ""
     assert "connect-src 'none'" in csp
@@ -182,18 +168,8 @@ def test_receiver_does_not_touch_data_dir(hs, receiver_asset, dd):
     assert before == after
 
 
-def test_receiver_html_not_committed_to_the_repo():
-    """The real receiver.html belongs to a separate worker; this branch must
-    not ship a tracked copy of it, regardless of whether a local untracked
-    copy happens to sit on disk for test purposes."""
-    repo_root = Path(__file__).resolve().parent.parent
-    tracked = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "src/antenna/web/receiver.html"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    assert tracked == ""
+def test_receiver_has_real_page(receiver_asset):
+    assert b'id="start-btn"' in receiver_asset.read_bytes()
 
 
 # -- Home page launcher link (web/home.html) --------------------------------
