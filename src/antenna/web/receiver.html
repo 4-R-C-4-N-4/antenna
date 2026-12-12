@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>antenna receiver · simulated</title>
+<style>
+  :root { color-scheme:dark; --bg:#0e0e10; --word:#e2e2e6; --dim:#a6a6af; --faint:#898993; --line:#585860;
+    --way:#9fd8a8; --against:#6c6c76; --band:rgba(255,255,255,0.07); }
+  html, body { margin:0; min-height:100%; background:var(--bg); color:var(--dim);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #app { min-height:100vh; display:flex; flex-direction:column; }
+  #banner { background:var(--band); color:var(--word); padding:0.6rem 1rem; text-align:center; font-size:0.85rem; }
+  button { font:inherit; color:var(--word); background:transparent; border:1px solid var(--line);
+    border-radius:0.25rem; min-height:44px; padding:0.4rem 1rem; cursor:pointer; }
+  button:focus-visible, a:focus-visible { outline:2px solid #fff; outline-offset:3px; }
+  button[aria-pressed="true"] { border-color:var(--way); color:var(--way); }
+  button:disabled { opacity:0.4; cursor:default; }
+  main { flex:1; display:flex; flex-direction:column; align-items:center; gap:1rem; padding:1rem; }
+  header, footer { display:flex; gap:0.6rem; justify-content:center; align-items:center; flex-wrap:wrap; padding:0.6rem; }
+  #lists { display:flex; gap:2rem; flex-wrap:wrap; justify-content:center; }
+  #lists ul { list-style:none; margin:0; padding:0; text-align:center; }
+  #lists li { padding:0.1rem 0; }
+  #hold-control { width:min(16rem, 80vw); min-height:8rem; border:1px solid var(--line); border-radius:0.5rem;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; cursor:pointer; outline:none;
+    touch-action:none; user-select:none; -webkit-user-select:none; }
+  #hold-control[aria-pressed="true"] { border-color:var(--way); color:var(--way); }
+  #result-view table { border-collapse:collapse; margin:0 auto; }
+  #result-view td, #result-view th { padding:0.15rem 0.6rem; text-align:left; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="banner" role="note">Simulation · the computer knows the word and adds the signal. Your hold starts the
+    clock. This does not measure your ability.</div>
+  <main>
+    <section id="preset-view">
+      <h1>Try receiver &middot; simulated</h1>
+      <div id="preset-group" role="group" aria-label="preset">
+        <button id="preset-planted" type="button" aria-pressed="true" data-preset="planted">Planted</button>
+        <button id="preset-reversed" type="button" aria-pressed="false" data-preset="reversed">Reversed</button>
+        <button id="preset-neutral" type="button" aria-pressed="false" data-preset="neutral">Neutral</button>
+      </div>
+      <button id="start-btn" type="button">Start</button>
+    </section>
+    <section id="round-view" hidden>
+      <p id="target-word"></p>
+      <div id="lists">
+        <ul id="hi-list" aria-label="HI"></ul>
+        <ul id="lo-list" aria-label="LO"></ul>
+      </div>
+      <p id="status-line"><span id="question-num"></span> &middot; <span id="elapsed-time"></span></p>
+      <div id="hold-control" tabindex="0" role="button" aria-pressed="false" aria-label="hold">hold</div>
+    </section>
+    <section id="result-view" hidden>
+      <h2 id="assigned-word"></h2>
+      <p id="share-line">starting share <span id="start-share"></span> &middot; ending share <span id="end-share"></span></p>
+      <p id="tie-note" hidden>No preference &middot; all 32 words are tied</p>
+      <div id="rank-table-wrap">
+        <table id="rank-table"><thead><tr><th>rank</th><th>words</th></tr></thead><tbody id="rank-body"></tbody></table>
+      </div>
+      <div id="replay-controls">
+        <button id="replay-back" type="button">&larr; earlier split</button>
+        <span id="replay-step-label"></span>
+        <button id="replay-forward" type="button">later split &rarr;</button>
+      </div>
+    </section>
+    <section id="unavailable-view" hidden>
+      <p id="unavailable-message">Simulation unavailable</p>
+    </section>
+  </main>
+  <footer>
+    <button id="stop-btn" type="button">Stop</button>
+    <button id="restart-btn" type="button" hidden>Restart</button>
+    <a id="home-link" href="/" target="_blank" rel="noopener noreferrer">Home</a>
+  </footer>
+</div>
+<script id="decoder-core">
+"use strict";
+/* Pure decoder/simulator core (spec receiver-spec.md §§3-4). No DOM, no network,
+   no storage. Exposed on globalThis.ReceiverCore for the page and for node tests. */
+(function (global) {
+  const CODEBOOK = Object.freeze([
+    "apple", "bell", "bird", "boat", "candle", "cloud", "door", "drum",
+    "fern", "fire", "glass", "hill", "key", "kite", "leaf", "moon",
+    "ocean", "pearl", "pine", "rain", "river", "shell", "snow", "star",
+    "stone", "sun", "tide", "tower", "tree", "wave", "wind", "wolf",
+  ]);
+  const N_WORDS = CODEBOOK.length;
+  const QUESTIONS = 10;
+  const HOLD_MS = 5000;
+  const BITS_PER_HOLD = 100;
+  const PRESETS = Object.freeze({
+    planted: { a: 3n, b: 5n },
+    reversed: { a: 2n, b: 5n },
+    neutral: { a: 1n, b: 2n },
+  });
+
+  function presetQ(preset) {
+    const p = PRESETS[preset];
+    if (!p) throw new Error("bad preset");
+    return p;
+  }
+
+  // Greedy balanced split (code spec §10.1): sort by decreasing weight, then
+  // permutation position; place each word on the side with the lower running
+  // weight, ties to side 0.
+  function splitQuestion(weights, permutation) {
+    const order = permutation.slice().sort((x, y) => {
+      const w = weights[y] - weights[x];
+      if (w !== 0n) return w > 0n ? 1 : -1;
+      return permutation.indexOf(x) - permutation.indexOf(y);
+    });
+    const sideWeight = [0n, 0n];
+    const sideWords = [[], []];
+    for (const idx of order) {
+      const side = sideWeight[0] <= sideWeight[1] ? 0 : 1;
+      sideWeight[side] += weights[idx];
+      sideWords[side].push(idx);
+    }
+    return sideWords;
+  }
+
+  function labelSides(sideWords, heads) {
+    const hiSide = heads ? 0 : 1;
+    const loSide = 1 - hiSide;
+    return { HI: sideWords[hiSide].slice(), LO: sideWords[loSide].slice() };
+  }
+
+  function ones(bits) {
+    let k = 0;
+    for (const b of bits) if (b === 1) k += 1;
+    return k;
+  }
+
+  // update(weights, partition, bits, q) — spec §3. Mutates weights in place.
+  function updateWeights(weights, partition, bits, q) {
+    const n = bits.length;
+    const k = ones(bits);
+    const a = q.a, b = q.b, d = b - a;
+    const hiMul = (a ** BigInt(k)) * (d ** BigInt(n - k));
+    const loMul = (a ** BigInt(n - k)) * (d ** BigInt(k));
+    const hiSet = new Set(partition.HI);
+    for (let i = 0; i < weights.length; i++) {
+      weights[i] *= hiSet.has(i) ? hiMul : loMul;
+    }
+  }
+
+  // Display share, scaled-integer division before conversion (spec §3).
+  function shareOf(weight, total) {
+    if (total === 0n) return 0;
+    const milli = (weight * 100000n) / total;
+    return Number(milli) / 1000;
+  }
+
+  // Grouped ranks: ties share a rank (1 + count of strictly heavier words),
+  // grouped alphabetically for display. Never names a unique winner on a tie.
+  function groupedRanks(weights) {
+    const idxs = [...Array(weights.length).keys()];
+    const rank = idxs.map((i) => 1 + idxs.filter((j) => weights[j] > weights[i]).length);
+    const byRank = new Map();
+    for (const i of idxs) {
+      const r = rank[i];
+      if (!byRank.has(r)) byRank.set(r, []);
+      byRank.get(r).push(i);
+    }
+    const ranks = [...byRank.keys()].sort((x, y) => x - y);
+    return ranks.map((r) => ({
+      rank: r,
+      words: byRank.get(r).sort((x, y) => CODEBOOK[x].localeCompare(CODEBOOK[y])).map((i) => CODEBOOK[i]),
+    }));
+  }
+
+  function allTied(weights) {
+    return weights.every((w) => w === weights[0]);
+  }
+
+  // Scorer-only strict rank (never shown, never fed back to the decoder):
+  // breaks ties with a final order kept outside the decoder trace.
+  function scoringRanks(weights, tieOrder) {
+    const idxs = [...Array(weights.length).keys()];
+    const sorted = idxs.slice().sort((x, y) => {
+      if (weights[y] !== weights[x]) return weights[y] > weights[x] ? 1 : -1;
+      return tieOrder.indexOf(x) - tieOrder.indexOf(y);
+    });
+    const rank = new Array(weights.length);
+    sorted.forEach((idx, pos) => { rank[idx] = pos + 1; });
+    return rank;
+  }
+
+  function simulateBits(side, q, drawFn, n) {
+    n = n === undefined ? BITS_PER_HOLD : n;
+    const bits = new Array(n);
+    const bound = Number(q.b);
+    const a = Number(q.a);
+    for (let i = 0; i < n; i++) {
+      const u = drawFn(bound);
+      bits[i] = u < a ? side : 1 - side;
+    }
+    return bits;
+  }
+
+  function cryptoRandInt(bound) {
+    if (!global.crypto || !global.crypto.getRandomValues) throw new Error("no_randomness");
+    const max = Math.floor(0x100000000 / bound) * bound;
+    const buf = new Uint32Array(1);
+    let v;
+    do {
+      global.crypto.getRandomValues(buf);
+      v = buf[0];
+    } while (v >= max);
+    return v % bound;
+  }
+
+  function cryptoPermutation(n) {
+    const a = [...Array(n).keys()];
+    for (let i = n - 1; i > 0; i--) {
+      const j = cryptoRandInt(i + 1);
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  // Replays all questions from a saved trace (permutations, coins, bits),
+  // recomputing partitions/weights deterministically. Never regenerates bits.
+  function replay(trace) {
+    const q = presetQ(trace.preset);
+    const weights = new Array(N_WORDS).fill(1n);
+    const steps = [];
+    for (let i = 0; i < trace.permutations.length; i++) {
+      const before = weights.slice();
+      const sideWords = splitQuestion(weights, trace.permutations[i]);
+      const partition = labelSides(sideWords, trace.coins[i] === 1);
+      updateWeights(weights, partition, trace.bits[i], q);
+      steps.push({ before, partition, bits: trace.bits[i], after: weights.slice() });
+    }
+    return { weights, steps };
+  }
+
+  global.ReceiverCore = {
+    CODEBOOK, N_WORDS, QUESTIONS, HOLD_MS, BITS_PER_HOLD, PRESETS,
+    presetQ, splitQuestion, labelSides, updateWeights, shareOf,
+    groupedRanks, allTied, scoringRanks, simulateBits,
+    cryptoRandInt, cryptoPermutation, replay,
+  };
+})(typeof window !== "undefined" ? window : globalThis);
+if (typeof module !== "undefined" && module.exports) module.exports = globalThis.ReceiverCore;
+</script>
+<script>
+"use strict";
+(function () {
+  const C = window.ReceiverCore;
+  const $ = (id) => document.getElementById(id);
+  const presetBtns = [$("preset-planted"), $("preset-reversed"), $("preset-neutral")];
+
+  let preset = "planted";
+  let state = null; // round state while a round is in progress
+  let replayStep = 0;
+  let finishedTrace = null;
+
+  function unavailable(message) {
+    state = null;
+    $("preset-view").hidden = true;
+    $("round-view").hidden = true;
+    $("result-view").hidden = true;
+    $("unavailable-view").hidden = false;
+    $("unavailable-message").textContent = message || "Simulation unavailable";
+    $("restart-btn").hidden = false;
+  }
+
+  function showPresetView() {
+    state = null; finishedTrace = null;
+    $("preset-view").hidden = false;
+    $("round-view").hidden = true;
+    $("result-view").hidden = true;
+    $("unavailable-view").hidden = true;
+    $("restart-btn").hidden = true;
+  }
+
+  presetBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      preset = btn.dataset.preset;
+      presetBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+    });
+  });
+
+  function renderLists() {
+    const words = C.CODEBOOK.slice().sort();
+    const hiWords = new Set(state.partition.HI.map((i) => C.CODEBOOK[i]));
+    $("hi-list").innerHTML = words.filter((w) => hiWords.has(w)).map((w) => `<li>${w}</li>`).join("");
+    $("lo-list").innerHTML = words.filter((w) => !hiWords.has(w)).map((w) => `<li>${w}</li>`).join("");
+  }
+
+  function startQuestion() {
+    const sideWords = C.splitQuestion(state.weights, state.permutations[state.q]);
+    state.partition = C.labelSides(sideWords, state.coins[state.q] === 1);
+    renderLists();
+    $("question-num").textContent = `question ${state.q + 1} of ${C.QUESTIONS}`;
+    $("elapsed-time").textContent = "0.0s";
+    $("target-word").textContent = C.CODEBOOK[state.target];
+  }
+
+  function tickElapsed() {
+    if (!state || state.armedAt === null) return;
+    const el = (performance.now() - state.armedAt) / 1000;
+    $("elapsed-time").textContent = `${el.toFixed(1)}s`;
+    state.tickHandle = requestAnimationFrame(tickElapsed);
+  }
+
+  function armHold() {
+    if (!state) return;
+    state.armedAt = performance.now();
+    tickElapsed();
+  }
+
+  function cancelHold() {
+    if (!state || state.pending === null) return;
+    clearTimeout(state.pending.timer);
+    state.pending.cancelled = true;
+    state.pending = null;
+    $("hold-control").setAttribute("aria-pressed", "false");
+  }
+
+  function completeHold(bits) {
+    if (!state) return;
+    state.bits.push(bits);
+    state.q += 1;
+    $("hold-control").setAttribute("aria-pressed", "false");
+    if (state.q >= C.QUESTIONS) return finishRound();
+    startQuestion();
+  }
+
+  function beginPress(owner) {
+    if (!state || state.pending !== null || state.owner !== null) return;
+    if (document.hidden) return;
+    state.owner = owner;
+    $("hold-control").setAttribute("aria-pressed", "true");
+    const target = state.target;
+    const q = C.presetQ(preset);
+    const side = state.partition.HI.includes(target) ? 1 : 0;
+    const deadline = performance.now() + C.HOLD_MS;
+    const pending = { cancelled: false, released: false, done: false, timer: null };
+    const finish = () => {
+      if (pending.cancelled || pending.done) return;
+      pending.done = true;
+      state.owner = null;
+      state.pending = null;
+      const bits = C.simulateBits(side, q, (b) => C.cryptoRandInt(b));
+      completeHold(bits);
+    };
+    pending.timer = setTimeout(() => {
+      if (performance.now() >= deadline - 1 && pending.released) finish();
+      else if (performance.now() >= deadline) { /* fires late: still complete once */ finish(); }
+    }, C.HOLD_MS);
+    pending.finish = finish;
+    pending.deadline = deadline;
+    state.pending = pending;
+  }
+
+  function endPress(owner) {
+    if (!state || !state.pending || state.owner !== owner) return;
+    const pending = state.pending;
+    pending.released = true;
+    if (performance.now() >= pending.deadline) {
+      clearTimeout(pending.timer);
+      pending.finish();
+    } else {
+      // Early release cancels without consuming randomness; require a fresh press.
+      clearTimeout(pending.timer);
+      pending.cancelled = true;
+      state.pending = null;
+      state.owner = null;
+      $("hold-control").setAttribute("aria-pressed", "false");
+    }
+  }
+
+  const holdEl = $("hold-control");
+  holdEl.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    try { holdEl.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    beginPress("pointer:" + e.pointerId);
+  });
+  holdEl.addEventListener("pointerup", (e) => endPress("pointer:" + e.pointerId));
+  holdEl.addEventListener("pointercancel", () => cancelHold());
+  holdEl.addEventListener("lostpointercapture", () => cancelHold());
+  document.addEventListener("keydown", (e) => {
+    if (e.code !== "Space" || e.repeat) return;
+    if (document.activeElement !== holdEl) return;
+    e.preventDefault();
+    beginPress("key");
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.code !== "Space") return;
+    endPress("key");
+  });
+  window.addEventListener("blur", cancelHold);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) cancelHold(); });
+
+  function finishRound() {
+    if (state.tickHandle) cancelAnimationFrame(state.tickHandle);
+    const startWeights = new Array(C.N_WORDS).fill(1n);
+    const trace = {
+      preset, codebookVersion: 1,
+      permutations: state.permutations, coins: state.coins, bits: state.bits,
+    };
+    const result = C.replay(trace);
+    finishedTrace = { trace, result, target: state.target };
+    replayStep = result.steps.length - 1;
+    state = null;
+    renderResult();
+  }
+
+  function renderResult() {
+    $("round-view").hidden = true;
+    $("result-view").hidden = false;
+    const { result, target } = finishedTrace;
+    const total0 = BigInt(C.N_WORDS);
+    const startShare = C.shareOf(1n, total0);
+    const finalWeights = result.weights;
+    const finalTotal = finalWeights.reduce((s, w) => s + w, 0n);
+    const endShare = C.shareOf(finalWeights[target], finalTotal);
+    $("assigned-word").textContent = C.CODEBOOK[target];
+    $("start-share").textContent = `${startShare}%`;
+    $("end-share").textContent = `${endShare}%`;
+    renderReplayStep();
+  }
+
+  function renderReplayStep() {
+    const { result } = finishedTrace;
+    const step = result.steps[replayStep];
+    const weights = step.after;
+    $("replay-step-label").textContent = `split ${replayStep + 1} of ${result.steps.length}`;
+    $("replay-back").disabled = replayStep === 0;
+    $("replay-forward").disabled = replayStep === result.steps.length - 1;
+    const tied = C.allTied(weights);
+    $("tie-note").hidden = !tied;
+    $("rank-table").hidden = tied;
+    if (!tied) {
+      const groups = C.groupedRanks(weights);
+      $("rank-body").innerHTML = groups.map((g) => `<tr><td>${g.rank}</td><td>${g.words.join(", ")}</td></tr>`).join("");
+    }
+  }
+
+  $("replay-back").addEventListener("click", () => { if (replayStep > 0) { replayStep -= 1; renderReplayStep(); } });
+  $("replay-forward").addEventListener("click", () => {
+    if (replayStep < finishedTrace.result.steps.length - 1) { replayStep += 1; renderReplayStep(); }
+  });
+
+  function startRound() {
+    try {
+      const target = C.cryptoRandInt(C.N_WORDS);
+      const permutations = [];
+      const coins = [];
+      for (let i = 0; i < C.QUESTIONS; i++) {
+        permutations.push(C.cryptoPermutation(C.N_WORDS));
+        coins.push(C.cryptoRandInt(2));
+      }
+      state = {
+        target, permutations, coins, bits: [], q: 0,
+        weights: new Array(C.N_WORDS).fill(1n),
+        partition: null, owner: null, pending: null, armedAt: null, tickHandle: null,
+      };
+      $("preset-view").hidden = true;
+      $("round-view").hidden = false;
+      $("result-view").hidden = true;
+      startQuestion();
+      holdEl.focus();
+      armHold();
+    } catch (err) {
+      unavailable("Simulation unavailable");
+    }
+  }
+
+  $("start-btn").addEventListener("click", startRound);
+  $("stop-btn").addEventListener("click", () => { cancelHold(); showPresetView(); });
+  $("restart-btn").addEventListener("click", showPresetView);
+
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) showPresetView();
+  });
+
+  window.__receiverTestHooks = { beginPress, endPress, startRound, getState: () => state, getFinished: () => finishedTrace };
+})();
+</script>
+</body>
+</html>
