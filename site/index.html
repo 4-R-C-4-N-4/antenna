@@ -6,10 +6,10 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>antenna: can you nudge a random stream?</title>
-<meta name="description" content="Hold a key and try to push a live random bit stream up or down. Twenty holds, then an honest test against chance.">
+<meta name="description" content="Hold a key and try to push a live random bit stream up or down. Compare your run with chance and explore the research behind the instrument.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="antenna: can you nudge a random stream?">
-<meta property="og:description" content="Hold a key and will a live random bit stream up or down. Twenty holds, then an honest test against chance.">
+<meta property="og:description" content="Hold a key and will a live random bit stream up or down. Compare your run with chance and explore the research behind the instrument.">
 <meta property="og:url" content="https://4-r-c-4-n-4.github.io/antenna/">
 <meta property="og:image" content="https://4-r-c-4-n-4.github.io/antenna/og-image.png">
 <meta property="og:image:type" content="image/png">
@@ -18,107 +18,916 @@
 <meta property="og:image:alt" content="antenna: can you nudge a random stream? HI in blue and LO in orange above a grey random-walk trace on a near-black background.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="antenna: can you nudge a random stream?">
-<meta name="twitter:description" content="Hold a key and will a live random bit stream up or down. Twenty holds, then an honest test against chance.">
+<meta name="twitter:description" content="Hold a key and will a live random bit stream up or down. Compare your run with chance and explore the research behind the instrument.">
 <meta name="twitter:image" content="https://4-r-c-4-n-4.github.io/antenna/og-image.png">
 <meta name="twitter:image:alt" content="antenna: can you nudge a random stream? HI in blue and LO in orange above a grey random-walk trace on a near-black background.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 16a13 13 0 0 1 26 0z' fill='%238fd3ff'/%3E%3Cpath d='M3 16a13 13 0 0 0 26 0z' fill='%23ffb38f'/%3E%3C/svg%3E">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
-  :root { color-scheme:dark; --bg:#0e0e10; --word:#e2e2e6; --hold:#fff; --dim:#a6a6af; --faint:#7d7d87; --line:#b6b6bf;
-    --hi:#8fd3ff; --lo:#ffb38f; }
-  * { box-sizing:border-box; }
-  html, body { margin:0; height:100%; background:var(--bg); color:var(--dim);
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  body.sitting { overflow:hidden; user-select:none; -webkit-user-select:none; }
-  a { color:var(--word); }
-  button { font:inherit; color:var(--word); background:transparent; border:1px solid #585860;
-    border-radius:0.25rem; min-height:44px; padding:0.4rem 1rem; cursor:pointer; }
-  button.primary { border-color:var(--word); }
-  button:focus-visible { outline:2px solid var(--hold); outline-offset:3px; }
-  .page { max-width:40rem; margin:0 auto; padding:2.5rem 1.25rem 4rem; line-height:1.55; }
-  h1 { color:var(--word); font-size:2.2rem; letter-spacing:0.04em; margin:0 0 0.2rem; }
-  h2 { color:var(--word); font-size:1.15rem; margin:2rem 0 0.5rem; }
-  .tag { color:var(--faint); margin:0 0 1.5rem; }
-  label { display:flex; gap:0.5rem; align-items:center; margin:0.8rem 0; }
-  small, .faint { color:var(--faint); }
-  table { border-collapse:collapse; width:100%; margin:0.5rem 0; font-variant-numeric:tabular-nums; }
-  td, th { text-align:left; padding:0.3rem 0.5rem 0.3rem 0; border-bottom:1px solid #26262b; }
-  th { color:var(--faint); font-weight:400; }
-  .verdict { color:var(--word); font-size:1.15rem; margin:1rem 0; }
-  .score { color:var(--word); font-size:1.6rem; margin:1.25rem 0 0.25rem; }
-  details { margin:1.5rem 0; }
-  summary { cursor:pointer; color:var(--word); }
-  pre { white-space:pre-wrap; background:#16161a; padding:0.75rem; border-radius:0.25rem; color:var(--word); }
-  .row { display:flex; gap:0.75rem; flex-wrap:wrap; margin-top:1rem; }
-
-  #sit { position:fixed; inset:0; display:none; place-items:center; touch-action:none; }
-  body.sitting #sit { display:grid; }
-  body.sitting .page { display:none; }
-  #cue { text-align:center; padding:1rem; position:relative; z-index:1; pointer-events:none; }
-  #word { margin:0; line-height:1; font-weight:700; font-size:clamp(2rem, min(15vw, 20vh), 10rem);
-    letter-spacing:0.04em; color:var(--dim); }
-  #sub, #status, #hint { margin:0.6rem 0 0; font-size:clamp(1rem, 3vh, 1.4rem); }
-  #hint, #count { color:var(--faint); }
-  #count { position:absolute; right:1rem; top:1rem; }
-  #quit { position:absolute; left:1rem; top:0.6rem; z-index:2; }
-  #bar { position:absolute; left:0; bottom:0; height:max(2px, 0.5vh); width:0; background:var(--line); }
-  #trace { position:absolute; inset:0; width:100%; height:100%; opacity:0.55; }
-  #next { position:absolute; bottom:1.5rem; z-index:2; }
-  body.armed #word { color:var(--word); }
-  body.holding #word { color:var(--hold); }
-  body.sealed #word { color:var(--faint); }
-  body.holding #hint, body.holding #next, body.armed #next, body.holding #quit { visibility:hidden; }
+:root{color-scheme:dark;--ink:#f4efda;--green:#96ffb8;--amber:#ffb65c;--line:#414841;--muted:#b6bcb0;--panel:#202522;--mono:'Courier New',monospace}
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{background:#101411;color:var(--ink);font:17px/1.5 'Trebuchet MS',Arial,sans-serif;margin:auto;width:min(1080px,92%);padding-bottom:72px}
+header,nav,.row,footer,.rail,.logo{display:flex;gap:12px;align-items:center;flex-wrap:wrap}header,footer,.rail{justify-content:space-between}header{padding:22px 0;border-bottom:1px solid var(--line)}.logo{font:bold 24px var(--mono);letter-spacing:3px}.tag,.rail,footer{font:bold 12px/1.5 var(--mono);letter-spacing:1.6px;text-transform:uppercase;color:var(--muted)}.tag{color:var(--amber)}
+button,select,input{font:inherit;accent-color:var(--amber)}button,select{border:1px solid #555e55;background:#2a302c;color:var(--ink);padding:9px 16px;min-height:44px;font-size:15px;cursor:pointer;border-radius:4px;box-shadow:inset 0 1px #ffffff18,0 3px #090c09}button:hover,summary:hover,a:hover{color:var(--amber)}button:active{transform:translateY(2px)}button:disabled{opacity:.55;cursor:default}:focus-visible{outline:3px solid var(--amber);outline-offset:3px}nav button,.link{box-shadow:none;background:none;border:0;padding:8px;color:var(--muted)}nav [aria-current]{color:var(--amber);box-shadow:inset 0 -2px var(--amber);border-radius:0}.primary,.primary:hover{background:var(--amber);color:#201507;font-weight:bold;border-color:#ffc985;box-shadow:0 4px #a35d1a}.primary:hover{filter:brightness(1.1)}
+h1,h2{line-height:1.08;font-family:Georgia,serif;font-weight:400;text-wrap:balance}h1{font-size:clamp(36px,5vw,68px);letter-spacing:-.04em;margin:20px 0}h2{font-size:30px}p{max-width:68ch;color:var(--muted)}a,summary{color:var(--green);cursor:pointer;text-underline-offset:4px}details,footer{border-top:1px solid var(--line);padding:18px 0}footer{margin-top:44px}main>section{margin-top:38px}.lead{display:grid;grid-template-columns:1fr 1.25fr;gap:5%;align-items:center;padding:26px 0 42px}.lead em,.score{color:var(--green)}.lead p{font-size:18px}.lead .row{margin-top:25px}#start{font-size:18px;padding:14px 22px}
+.deck{border:1px solid #656960;border-radius:12px;background:linear-gradient(160deg,#343a34,#222623);box-shadow:0 8px #181b18,0 15px 24px #0006,inset 0 2px #ffffff19;padding:14px 5% 20px}.rail{font-size:11px;letter-spacing:1px}.rail:before,.rail:after{content:'';width:10px;height:10px;border-radius:100%;background:linear-gradient(135deg,#72786d 40%,#181b18 42% 59%,#656960 61%);box-shadow:0 1px 2px black}.crt{position:relative;overflow:hidden;margin:15px 0;background:radial-gradient(#0d2e20,#06120d);border:7px solid #121612;box-shadow:0 2px #ffffff24,inset 0 0 30px #000;border-radius:7%/12%}.crt:after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(transparent 0 3px,#0002 3px 4px);pointer-events:none}.crt canvas,#book canvas,#results canvas{width:100%;display:block}.screenlabel{position:absolute;top:3%;left:6%;font:12px var(--mono);color:var(--green)}.switches{display:flex;gap:6px}.switches button{flex:1;font:bold 13px var(--mono);padding:8px}.switches [aria-pressed=true]{background:#161a16;color:var(--amber);box-shadow:inset 0 3px 5px #0008}.switches [aria-pressed=true]:before{content:'● ';text-shadow:0 0 8px var(--amber)}#legend{font:13px/1.45 var(--mono);margin:14px 0 0;min-height:38px}.config{display:flex;align-items:center;gap:22px;flex-wrap:wrap;padding:18px 0;border-top:1px solid var(--line);font-size:15px}.config label{display:flex;gap:7px;align-items:center;min-height:44px}input[type=checkbox]{width:18px;height:18px}.note{font-size:15px}.note b{color:var(--ink)}
+#sit{display:none}.sitting header,.sitting main,.sitting footer{display:none}.sitting #sit{display:flex;position:fixed;inset:0;background:#09150f;flex-direction:column;align-items:center;justify-content:space-evenly;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;text-align:center;padding:10px}#cue{display:contents}#word:focus{outline:none}#word{color:var(--green);font:bold min(12vh,90px)/1 var(--mono);margin:0}#sit p{margin:0}#trace{width:min(95vw,800px);height:min(35dvh,53vw);object-fit:contain}#count{position:absolute;top:16px;left:16px;font:18px var(--mono)}#quit{position:absolute;right:12px;top:12px}#next{visibility:hidden;min-width:150px}.sealed #next{visibility:visible}#bar{position:absolute;bottom:0;left:0;height:7px;background:var(--amber)}#hint{color:var(--amber);font:bold 15px var(--mono)}#results,#book{max-width:760px;margin:32px auto}.score{font:28px Georgia,serif}.faint{font-size:15px}table{width:100%;font:14px var(--mono);text-align:left}td,th{padding:9px 0;border-bottom:1px solid var(--line)}#results canvas,#book canvas{background:#09160e;margin-top:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+@media(max-width:800px){header{padding:12px 0}nav{position:fixed;bottom:0;left:0;right:0;background:#161b17;z-index:30;display:grid;grid-template-columns:repeat(5,1fr);gap:0;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}nav button{font-size:clamp(11px,3.3vw,15px);padding:4px 0;min-height:55px}.lead{display:flex;flex-direction:column;align-items:stretch;gap:22px;padding:0 0 24px}.lead p{font-size:16px}.lead .row{margin-top:14px}main>section{margin-top:22px}.config{gap:6px 14px}.deck{padding:12px}.rail{font-size:10px}.rail,.row{gap:6px}h1{margin:12px 0}table{font-size:12px}#legend{font-size:12px}#start{padding:12px}footer{padding-bottom:32px}}
+@media(max-height:520px){#trace{height:25dvh}#sit p{font-size:13px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<header><div class="logo"><svg width="41" height="36" viewBox="0 0 42 36" fill="none" stroke="#ffb65c" stroke-width="2"><path d="M3 24Q-2 13 8 4M39 24Q44 13 34 4M10 22Q5 14 13 8M32 22Q37 14 29 8M13 34L21 15L29 34M16 29H26"/><circle cx="21" cy="15" r="3" fill="#ffb65c"/></svg>ANTENNA</div>
+<nav aria-label="Stations"><button data-go="intro" aria-current="page">Influence</button><button data-go="transmit">Transmit</button><button data-go="lab">Signal lab</button><button data-go="archive">Archive</button><button data-go="book">Notebook</button></nav></header>
+<main><section id="intro"><div class="lead"><div><div class="tag">01 / Influence · browser demo</div>
+<h1>Can you nudge <em>randomness?</em></h1>
+<p>Imagine a coin flipping 20 times a second. Hold Space or the screen for five seconds and try to push the stream <b>HI</b> (more ones) or <b>LO</b> (more zeros). Then see how your run compares with chance.</p>
+<div class="row"><button class="primary" id="start">Start 4 holds →</button><button class="link" data-go="archive">Explore the research ↗</button></div></div>
+<div class="deck"><div class="rail">ANT–01 &nbsp; / &nbsp; Binary monitor <span>20 Hz</span></div><div class="crt"><canvas id="preview" width="840" height="470" aria-label="Illustrative display, no samples taken"></canvas><span class="screenlabel">STANDBY · PREVIEW</span></div>
+<div class="switches"><button data-view="scope" aria-pressed="true">Scope</button><button data-view="lamps" aria-pressed="false">Lamps</button><button data-view="field" aria-pressed="false">Field</button></div><p id="legend"></p></div></div>
+<div class="config"><label>Run <select id="length"><option value="4">Quick · 4 holds</option><option value="20">Standard · 20 holds</option></select></label><label><input id="opt-trace" type="checkbox" checked>Show stream</label><label><input id="opt-feedback" type="checkbox" checked>Show hold scores</label><label><input type="checkbox" id="sound">Sound</label></div>
+<p class="note"><b>In your browser only.</b> Each run has equal numbers of HI and LO cues, shuffled before you start. Releasing early or switching tabs uses a turn but leaves it out of the score. Only run summaries go into your local notebook.</p>
+<details><summary>What’s inside the instrument?</summary><p>Your browser supplies bits via crypto.getRandomValues while you hold. The key starts sampling; how hard you press doesn’t set the result. The standby pattern is an illustration. Sound follows the walk only when the stream is visible.</p><p>Could the order of bits tell us something the total misses? Could a machine learn a pattern personal to you? Those are open questions. This demo doesn’t test them. The separate <a href="https://github.com/4-R-C-4-N-4/antenna" target="_blank" rel="noopener">local instrument</a> commits assignments before sampling and keeps a verifiable record. Browser scores never enter that record.</p></details></section>
+<section id="results" hidden></section><section id="book" hidden><div class="tag">Local only / Influence</div><h1>Field notebook</h1><div id="history"></div></section>
+<section id="transmit" hidden>
+<style>
+  /* Scoped to #transmit — consumes the host page's shared tokens
+     (--ink, --muted, --green, --amber, --line, --panel, --mono) with
+     retro-lab fallbacks so this fragment also renders stand-alone. */
+  #transmit {
+    --tx-ink: var(--ink, #f1e9d2);
+    --tx-muted: var(--muted, #9a9484);
+    --tx-green: var(--green, #7fd68a);
+    --tx-amber: var(--amber, #e0a94c);
+    --tx-line: var(--line, #4a4638);
+    --tx-panel: var(--panel, #1c1a14);
+    font-family: var(--mono, "IBM Plex Mono", "Courier New", monospace);
+    color: var(--tx-muted);
+  }
+  #transmit .tx-banner { border:1px solid var(--tx-line); background:var(--tx-panel); color:var(--tx-ink);
+    padding:0.6rem 0.9rem; font-size:0.8rem; border-radius:0.2rem; margin:0 0 1rem; }
+  #transmit .tx-dial { display:flex; gap:0.6rem; flex-wrap:wrap; align-items:center; }
+  #transmit button[aria-pressed="true"] { border-color: var(--tx-green); color: var(--tx-green); }
+  #transmit .tx-scope { position:relative; width:100%; max-width:40rem; min-height:14rem; margin:1rem auto;
+    border:1px solid var(--tx-line); border-radius:0.3rem; background:
+      radial-gradient(ellipse at 50% 30%, rgba(127,214,138,0.06), transparent 60%), var(--tx-panel);
+    overflow:hidden; padding:0.75rem; box-sizing:border-box; }
+  #transmit .tx-constellation { display:flex; flex-wrap:wrap; gap:0.35rem 0.6rem; justify-content:center;
+    align-content:center; min-height:12rem; }
+  #transmit .tx-word { font-size:calc(0.72rem + (var(--w, 1) * 0.45rem)); opacity: calc(0.35 + var(--w, 1) * 0.65);
+    color: var(--tx-ink); letter-spacing:0.03em; transition: font-size 0.5s ease, opacity 0.5s ease, color 0.5s ease;
+    animation: tx-twinkle 3.2s ease-in-out infinite; animation-delay: var(--tw-delay, 0s); }
+  #transmit .tx-word[data-side="hi"] { color: var(--tx-green); }
+  #transmit .tx-word[data-side="lo"] { color: var(--tx-amber); }
+  @keyframes tx-twinkle { 0%, 100% { filter:brightness(1); } 50% { filter:brightness(1.25); } }
+  #transmit .tx-status { display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;
+    font-size:0.8rem; margin:0.5rem 0; }
+  #transmit #tx-hold { width:min(18rem, 86vw); min-height:6rem; border:1px solid var(--tx-line); border-radius:0.4rem;
+    margin:0.75rem auto 0.25rem; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:0.4rem; cursor:pointer; outline:none; touch-action:none; user-select:none; -webkit-user-select:none;
+    color: var(--tx-ink); }
+  #transmit #tx-hold[aria-pressed="true"] { border-color: var(--tx-green); }
+  #transmit #tx-hold-bar-track { width:80%; height:0.35rem; border:1px solid var(--tx-line); border-radius:0.2rem;
+    overflow:hidden; background:rgba(255,255,255,0.03); }
+  #transmit #tx-hold-bar { width:0%; height:100%; background:var(--tx-green); transition:none; }
+  #transmit .tx-score { font-size:0.8rem; color:var(--tx-muted); }
+  #transmit table.tx-ranks { border-collapse:collapse; margin:0.5rem auto; font-size:0.85rem; }
+  #transmit table.tx-ranks td, #transmit table.tx-ranks th { padding:0.15rem 0.7rem; text-align:left;
+    border-bottom:1px solid var(--tx-line); }
+  #transmit table.tx-ranks th { color:var(--tx-muted); font-weight:400; }
+  #transmit .tx-center { text-align:center; }
+  #transmit [hidden] { display:none !important; }
+  @media (max-width: 480px) { #transmit .tx-scope { min-height:11rem; } #transmit #tx-hold { width:92vw; } }
+  @media (max-width: 320px) { #transmit .tx-status { font-size:0.72rem; } }
 </style>
-</head>
-<body>
-<div class="page" id="intro">
-  <h1>antenna</h1>
-  <p class="tag">Can you nudge a random stream?</p>
-  <p>Your browser's cryptographic random generator produces 20 bits a second, and it only runs while you hold. Each
-     round tells you to push the stream <b style="color:var(--hi)">HI</b> (more ones) or
-     <b style="color:var(--lo)">LO</b> (more zeros). Hold Space, or press and hold the screen, for 5 seconds
-     and will it in that direction.</p>
-  <p>A run is 20 holds, 10 HI and 10 LO in a shuffled order, about 3 minutes in all. At the end you see what
-     share of the bits went the way you asked, and whether that's more than luck would give. Usually it isn't,
-     and the page says so. That's a fine result.</p>
-  <label><input type="checkbox" id="opt-trace" checked> Show the stream while holding (a random walk: up for a 1,
-    down for a 0)</label>
-  <label><input type="checkbox" id="opt-feedback" checked> Show how each hold went</label>
-  <div class="row"><button class="primary" id="start">Start a run</button></div>
-  <div id="history"></div>
-  <h2>What this is, and isn't</h2>
-  <p>This page is a demo of <a href="https://github.com/4-R-C-4-N-4/antenna" rel="noopener">antenna</a>, an open
-     experiment that asks whether intention can bias a random source and whether a blind decoder could ever read
-     it. The real instrument runs locally. Assignments are committed by hash before any hold. Every bit goes to an
-     append-only, hash-chained log. Outcomes stay hidden until a pre-registered session is complete. Peeking is
-     recorded.</p>
-  <p>This page has none of those safeguards. Bits come from <code>crypto.getRandomValues</code>, scores live in
-     your browser, and nothing is sent anywhere. The page makes no network requests. Use it to get a feel for
-     the task, not as evidence.</p>
-  <p class="faint">Releasing early or switching tabs during a hold uses up that slot, as in the real thing. Those
-     holds are left out of the score.</p>
+
+<h1>Transmit</h1>
+<p class="tag">simulated · counts-only decoder · 32-word codebook</p>
+<div class="tx-banner" role="note">Your browser picks a secret word. Hold for one second at a time and watch the decoder narrow the field. Nothing is saved.</div>
+<section id="tx-setup">
+  <p>Ten holds, 32 words. In both simulations the decoder knows the direction of the bias, but not the word. Neutral uses fair browser randomness and leaves every word tied.</p>
+  <div class="tx-dial" role="group" aria-label="bias preset">
+    <button type="button" id="tx-preset-planted" data-preset="planted" aria-pressed="true">Planted (simulated lean toward the target)</button>
+    <button type="button" id="tx-preset-reversed" data-preset="reversed" aria-pressed="false">Reversed (both signal and decoder flip)</button>
+    <button type="button" id="tx-preset-neutral" data-preset="neutral" aria-pressed="false">Neutral (no lean, all tied)</button>
+  </div>
+  <div class="row"><button type="button" class="primary" id="tx-start">Start transmission</button></div>
+</section>
+
+<section id="tx-round" hidden>
+  <div class="tx-status">
+    <span id="tx-qnum"></span>
+    <span class="tx-score" id="tx-score"></span>
+  </div>
+  <div class="tx-scope">
+    <div class="tx-constellation" id="tx-constellation" aria-label="word constellation"></div>
+  </div>
+  <div class="tx-center">
+    <div id="tx-hold" tabindex="0" role="button" aria-pressed="false" aria-label="hold to transmit">
+      <span id="tx-hold-label">hold (space or press)</span>
+      <div id="tx-hold-bar-track"><div id="tx-hold-bar"></div></div>
+    </div>
+  </div>
+  <div class="row"><button type="button" id="tx-cancel-round">Stop</button></div>
+</section>
+
+<section id="tx-result" hidden>
+  <h2>Transmission complete</h2>
+  <p class="tx-score" id="tx-summary"></p>
+  <p id="tx-tie-note" hidden>No lean held up &middot; all 32 words are still tied, counts-only.</p>
+  <div class="tx-center">
+    <table class="tx-ranks" id="tx-rank-table" hidden>
+      <thead><tr><th>rank</th><th>words</th></tr></thead>
+      <tbody id="tx-rank-body"></tbody>
+    </table>
+  </div>
+  <details>
+    <summary>What "counts-only" means</summary>
+    <p>The decoder below never sees which word was the hidden target. It only ever receives a side (HI/LO) and a
+       count of simulated 1-bits for that hold, then updates integer weights from that count alone. The target is
+       used only to steer the simulated coin, outside the decoder, so the demo can show you something at the end.</p>
+  </details>
+  <div class="row">
+    <button type="button" id="tx-again">Run again</button>
+  </div>
+</section>
+
+<section id="tx-unavailable" hidden>
+  <p>Simulation unavailable in this browser (no cryptographic randomness found).</p>
+</section>
+
+<script>
+(function () {
+  "use strict";
+  var root = document.getElementById("transmit");
+  if (!root || root.dataset.txBooted) return;
+  root.dataset.txBooted = "1";
+
+  function $(id) { return root.querySelector("#" + id); }
+
+  // ---- Pure decoder core: no DOM, no network, no storage. ----------------
+  var CODEBOOK = Object.freeze([
+    "apple", "bell", "bird", "boat", "candle", "cloud", "door", "drum",
+    "fern", "fire", "glass", "hill", "key", "kite", "leaf", "moon",
+    "ocean", "pearl", "pine", "rain", "river", "shell", "snow", "star",
+    "stone", "sun", "tide", "tower", "tree", "wave", "wind", "wolf"
+  ]);
+  var N_WORDS = CODEBOOK.length;
+  var QUESTIONS = 10;
+  var HOLD_MS = 1000;
+  var BITS_PER_HOLD = 20;
+  var PRESETS = { planted: { a: 3, b: 5 }, reversed: { a: 2, b: 5 }, neutral: { a: 1, b: 2 } };
+
+  function presetQ(name) {
+    var p = PRESETS[name];
+    if (!p) throw new Error("bad_preset");
+    return p;
+  }
+
+  // Greedy balanced split: heaviest words first, placed on the lighter side.
+  function splitQuestion(weights, permutation) {
+    var order = permutation.slice().sort(function (x, y) {
+      var w = weights[y] - weights[x];
+      if (w !== 0) return w > 0 ? 1 : -1;
+      return permutation.indexOf(x) - permutation.indexOf(y);
+    });
+    var sideWeight = [0, 0];
+    var sideWords = [[], []];
+    for (var k = 0; k < order.length; k++) {
+      var idx = order[k];
+      var side = sideWeight[0] <= sideWeight[1] ? 0 : 1;
+      sideWeight[side] += weights[idx];
+      sideWords[side].push(idx);
+    }
+    return sideWords;
+  }
+
+  function labelSides(sideWords, heads) {
+    var hiSide = heads ? 0 : 1;
+    var loSide = 1 - hiSide;
+    return { HI: sideWords[hiSide].slice(), LO: sideWords[loSide].slice() };
+  }
+
+  function countOnes(bits) {
+    var k = 0;
+    for (var i = 0; i < bits.length; i++) if (bits[i] === 1) k++;
+    return k;
+  }
+
+  // update(weights, partition, bits, q) — counts-only: this is the ENTIRE
+  // decoder input. It never receives the target word, only a side label
+  // (already baked into partition) and the ones-count from this hold's bits.
+  function updateWeights(weights, partition, bits, q) {
+    var n = bits.length;
+    var k = countOnes(bits);
+    var a = q.a, d = q.b - q.a;
+    var hiMul = Math.pow(a, k) * Math.pow(d, n - k);
+    var loMul = Math.pow(a, n - k) * Math.pow(d, k);
+    var hiSet = {};
+    for (var h = 0; h < partition.HI.length; h++) hiSet[partition.HI[h]] = true;
+    for (var i = 0; i < weights.length; i++) weights[i] *= hiSet[i] ? hiMul : loMul;
+    // Renormalize to keep numbers bounded (ratios are all that matter).
+    var maxW = Math.max.apply(null, weights);
+    if (maxW > 0 && isFinite(maxW)) for (var j = 0; j < weights.length; j++) weights[j] /= maxW;
+  }
+
+  function allTied(weights) {
+    var eps = 1e-9;
+    for (var i = 1; i < weights.length; i++) if (Math.abs(weights[i] - weights[0]) > eps) return false;
+    return true;
+  }
+
+  // Grouped ranks: ties share a rank, grouped alphabetically. Never singles
+  // out a unique winner on a tie.
+  function groupedRanks(weights) {
+    var idxs = []; for (var i = 0; i < weights.length; i++) idxs.push(i);
+    var rank = idxs.map(function (i) {
+      var r = 1;
+      for (var j = 0; j < weights.length; j++) if (weights[j] > weights[i] + 1e-9) r++;
+      return r;
+    });
+    var byRank = {};
+    for (var k = 0; k < idxs.length; k++) {
+      var r2 = rank[idxs[k]];
+      (byRank[r2] = byRank[r2] || []).push(idxs[k]);
+    }
+    var ranks = Object.keys(byRank).map(Number).sort(function (x, y) { return x - y; });
+    return ranks.map(function (r) {
+      var words = byRank[r].slice().sort(function (x, y) { return CODEBOOK[x].localeCompare(CODEBOOK[y]); });
+      return { rank: r, words: words.map(function (idx) { return CODEBOOK[idx]; }) };
+    });
+  }
+
+  function cryptoRandInt(bound) {
+    if (!window.crypto || !window.crypto.getRandomValues) throw new Error("no_randomness");
+    var max = Math.floor(0x100000000 / bound) * bound;
+    var buf = new Uint32Array(1);
+    var v;
+    do { window.crypto.getRandomValues(buf); v = buf[0]; } while (v >= max);
+    return v % bound;
+  }
+
+  function cryptoPermutation(n) {
+    var a = []; for (var i = 0; i < n; i++) a.push(i);
+    for (var j = n - 1; j > 0; j--) {
+      var r = cryptoRandInt(j + 1);
+      var tmp = a[j]; a[j] = a[r]; a[r] = tmp;
+    }
+    return a;
+  }
+
+  // Simulated bits for this hold: biased by preset a:b toward `side` (0/1).
+  // This is the ONLY place the target (via `side`) touches randomness; the
+  // decoder above only ever sees the resulting bits + a side label.
+  function simulateBits(side, q, n) {
+    var bits = new Array(n);
+    for (var i = 0; i < n; i++) {
+      var u = cryptoRandInt(q.b);
+      bits[i] = (u < q.a) ? side : (1 - side);
+    }
+    return bits;
+  }
+
+  // ---- UI wiring -----------------------------------------------------
+  var presetBtns = [$("tx-preset-planted"), $("tx-preset-reversed"), $("tx-preset-neutral")];
+  var preset = "planted";
+  var state = null; // live round state, or null between rounds
+
+  presetBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      preset = btn.dataset.preset;
+      presetBtns.forEach(function (b) { b.setAttribute("aria-pressed", String(b === btn)); });
+    });
+  });
+
+  function showView(name) {
+    $("tx-setup").hidden = name !== "setup";
+    $("tx-round").hidden = name !== "round";
+    $("tx-result").hidden = name !== "result";
+    $("tx-unavailable").hidden = name !== "unavailable";
+  }
+
+  function unavailable() {
+    clearPending();
+    state = null;
+    showView("unavailable");
+  }
+
+  function buildConstellation() {
+    var sorted = CODEBOOK.map(function (w, i) { return i; }).sort(function (x, y) {
+      return CODEBOOK[x].localeCompare(CODEBOOK[y]);
+    });
+    var wrap = $("tx-constellation");
+    wrap.innerHTML = "";
+    sorted.forEach(function (idx, pos) {
+      var span = document.createElement("span");
+      span.className = "tx-word";
+      span.textContent = CODEBOOK[idx];
+      span.dataset.idx = String(idx);
+      span.style.setProperty("--tw-delay", (pos % 16) * 0.2 + "s");
+      wrap.appendChild(span);
+    });
+  }
+
+  function renderConstellation() {
+    if (!state) return;
+    var total = state.weights.reduce(function (s, w) { return s + w; }, 0);
+    var hiSet = {};
+    if (state.partition) state.partition.HI.forEach(function (i) { hiSet[i] = true; });
+    var spans = $("tx-constellation").querySelectorAll(".tx-word");
+    spans.forEach(function (span) {
+      var idx = Number(span.dataset.idx);
+      var share = total > 0 ? state.weights[idx] / total * N_WORDS : 1;
+      span.style.setProperty("--w", Math.min(1.6, share).toFixed(3));
+      if (state.partition) span.dataset.side = hiSet[idx] ? "hi" : "lo";
+      else span.removeAttribute("data-side");
+    });
+  }
+
+  function startQuestion() {
+    var sideWords = splitQuestion(state.weights, state.permutations[state.q]);
+    state.partition = labelSides(sideWords, state.coins[state.q] === 1);
+    renderConstellation();
+    $("tx-qnum").textContent = "transmission " + (state.q + 1) + " of " + QUESTIONS;
+    $("tx-score").textContent = "bits captured: " + state.totalBits;
+    $("tx-hold-label").textContent = "hold (space or press)";
+    $("tx-hold-bar").style.width = "0%";
+  }
+
+  function clearPending() {
+    if (!state) return;
+    if (state.pending) clearTimeout(state.pending.timer);
+    if (state.raf) cancelAnimationFrame(state.raf);
+    state.pending = null;
+    state.raf = null;
+    state.owner = null;
+    $("tx-hold-bar").style.width = "0%";
+    $("tx-hold").setAttribute("aria-pressed", "false");
+    $("tx-hold-label").textContent = "hold (space or press)";
+  }
+
+  function tickProgress() {
+    if (!state || !state.pending) return;
+    var elapsed = performance.now() - state.pending.start;
+    var pct = Math.min(100, (elapsed / HOLD_MS) * 100);
+    $("tx-hold-bar").style.width = pct + "%";
+    if (pct < 100) state.raf = requestAnimationFrame(tickProgress);
+  }
+
+  function completeHold(bits) {
+    if (!state) return;
+    try {
+      var q = presetQ(preset);
+      updateWeights(state.weights, state.partition, bits, q);
+      state.totalBits += bits.length;
+      state.q += 1;
+      $("tx-hold").setAttribute("aria-pressed", "false");
+      if (state.q >= QUESTIONS) return finishRound();
+      startQuestion();
+    } catch (e) {
+      unavailable();
+    }
+  }
+
+  function beginPress(owner) {
+    if (!state || state.owner !== null || document.hidden || root.hidden) return;
+    state.owner = owner;
+    $("tx-hold").setAttribute("aria-pressed", "true");
+    $("tx-hold-label").textContent = "holding…";
+    var pending = { start: performance.now() };
+    state.pending = pending;
+    pending.timer = setTimeout(function () {
+      if (!state || state.pending !== pending) return;
+      clearPending();
+      try {
+        var side = state.partition.HI.indexOf(state.target) >= 0 ? 1 : 0;
+        completeHold(simulateBits(side, presetQ(preset), BITS_PER_HOLD));
+      } catch (e) { unavailable(); }
+    }, HOLD_MS);
+    state.raf = requestAnimationFrame(tickProgress);
+  }
+
+  function endPress(owner) {
+    if (!state || state.owner !== owner) return;
+    // Releasing early cancels the hold; only the full 1s duration (handled
+    // by the timer above) counts a transmission.
+    clearPending();
+  }
+
+  var holdEl = $("tx-hold");
+  holdEl.addEventListener("pointerdown", function (e) {
+    e.preventDefault();
+    if (!e.isPrimary || e.button !== 0) return;
+    var owner = "pointer:" + e.pointerId;
+    try { holdEl.setPointerCapture(e.pointerId); } catch (_) {}
+    holdEl.focus({ preventScroll: true });
+    beginPress(owner);
+  });
+  holdEl.addEventListener("pointerup", function (e) { endPress("pointer:" + e.pointerId); });
+  holdEl.addEventListener("pointercancel", function (e) { endPress("pointer:" + e.pointerId); });
+  holdEl.addEventListener("lostpointercapture", function (e) { endPress("pointer:" + e.pointerId); });
+  holdEl.addEventListener("blur", function () { clearPending(); });
+  root.addEventListener("keydown", function (e) {
+    if (e.code !== "Space") return;
+    if (document.activeElement !== holdEl) return;
+    e.preventDefault();
+    if (!e.repeat) beginPress("key");
+  });
+  root.addEventListener("keyup", function (e) {
+    if (e.code !== "Space") return;
+    endPress("key");
+  });
+
+  // Cancel any pending hold on hide/blur, including the parent's
+  // navigation signal (document event "stationchange") and tab blur.
+  document.addEventListener("stationchange", function () { if (root.hidden) clearPending(); });
+  window.addEventListener("blur", function () { clearPending(); });
+  document.addEventListener("visibilitychange", function () { if (document.hidden) clearPending(); });
+  window.addEventListener("pagehide", function () { clearPending(); });
+  new MutationObserver(function () { if (root.hidden) clearPending(); })
+    .observe(root, { attributes: true, attributeFilter: ["hidden"] });
+
+  function finishRound() {
+    try {
+      var weights = state.weights;
+      var target = state.target;
+      var total = weights.reduce(function (s, w) { return s + w; }, 0);
+      var share = total > 0 ? (weights[target] / total * 100) : 0;
+      $("tx-summary").textContent = preset + " · hidden target: " + CODEBOOK[target] + " · bits captured: " + state.totalBits +
+        " · target word's counts-only share: " + share.toFixed(3) + "%";
+      var tied = allTied(weights);
+      $("tx-tie-note").hidden = !tied;
+      $("tx-rank-table").hidden = tied;
+      if (!tied) {
+        var groups = groupedRanks(weights);
+        $("tx-rank-body").innerHTML = groups.map(function (g) {
+          return "<tr><td>" + g.rank + "</td><td>" + g.words.join(", ") + "</td></tr>";
+        }).join("");
+      }
+      state = null;
+      showView("result");
+    } catch (e) {
+      unavailable();
+    }
+  }
+
+  function startRound() {
+    try {
+      var target = cryptoRandInt(N_WORDS);
+      var permutations = [];
+      var coins = [];
+      for (var i = 0; i < QUESTIONS; i++) {
+        permutations.push(cryptoPermutation(N_WORDS));
+        coins.push(cryptoRandInt(2));
+      }
+      state = {
+        target: target, permutations: permutations, coins: coins, q: 0, totalBits: 0,
+        weights: new Array(N_WORDS).fill(1), partition: null,
+        owner: null, pending: null, raf: null
+      };
+      buildConstellation();
+      showView("round");
+      startQuestion();
+      holdEl.focus();
+    } catch (e) {
+      unavailable();
+    }
+  }
+
+  $("tx-start").addEventListener("click", startRound);
+  $("tx-cancel-round").addEventListener("click", function () { clearPending(); state = null; showView("setup"); });
+  $("tx-again").addEventListener("click", function () { showView("setup"); });
+
+  showView("setup");
+})();
+</script>
+</section>
+<section id="lab" hidden>
+<style>
+#lab {
+  --ink:#e8e4d8; --muted:#9a9488; --green:#7ddc8c; --amber:#e8b85c;
+  --line:#3a362e; --panel:#17160f; --mono:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  display:block; max-width:1080px; margin:0 auto; padding:2.5rem 1.25rem 4rem; color:var(--ink);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; line-height:1.55;
+}
+#lab * { box-sizing:border-box; }
+#lab h1 { font-size:1.9rem; letter-spacing:0.03em; margin:0 0 0.2rem; }
+#lab h2 { font-size:1.1rem; margin:2rem 0 0.6rem; color:var(--ink); }
+#lab p { color:var(--muted); }
+#lab p.tag { color:var(--muted); margin:0 0 1.5rem; }
+#lab a { color:var(--green); }
+#lab .tag.kind { display:inline-block; text-transform:uppercase; font-family:var(--mono); font-size:0.7rem;
+  letter-spacing:0.08em; color:var(--muted); border:1px solid var(--line); border-radius:0.2rem; padding:0.15rem 0.45rem; }
+#lab button { font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line);
+  border-radius:0.3rem; min-height:40px; padding:0.4rem 0.9rem; cursor:pointer; }
+#lab button.primary { border-color:var(--green); color:var(--green); }
+#lab button:hover { border-color:var(--ink); }
+#lab button.active { background:var(--green); color:#0c0c08; border-color:var(--green); }
+#lab button:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+#lab .row { display:flex; gap:0.6rem; flex-wrap:wrap; align-items:center; margin:0.8rem 0; }
+#lab .panel { background:var(--panel); border:1px solid var(--line); border-radius:0.5rem; padding:1rem 1.1rem; margin:1rem 0; }
+#lab label { display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; font-size:0.92rem; color:var(--muted); }
+#lab input[type=range] { accent-color:var(--green); width:14rem; max-width:100%; }
+#lab .mono { font-family:var(--mono); }
+#lab .word { font-family:var(--mono); font-size:1.5rem; letter-spacing:0.25em; color:var(--ink); word-break:break-all; }
+#lab .word .ok { color:var(--green); } #lab .word .bad { color:var(--amber); }
+#lab .stat { font-family:var(--mono); font-size:0.85rem; color:var(--muted); }
+#lab .stat b { color:var(--ink); font-weight:600; }
+#lab canvas { width:100%; height:auto; display:block; background:#0e0d08; border:1px solid var(--line); border-radius:0.3rem; }
+#lab details { margin:1.25rem 0; }
+#lab summary { cursor:pointer; color:var(--ink); }
+#lab table { border-collapse:collapse; width:100%; margin:0.5rem 0; font-variant-numeric:tabular-nums; font-size:0.88rem; }
+#lab td, #lab th { text-align:left; padding:0.3rem 0.5rem 0.3rem 0; border-bottom:1px solid var(--line); }
+#lab th { color:var(--muted); font-weight:400; }
+#lab .flagged { color:var(--amber); }
+@media (max-width:480px) { #lab h1 { font-size:1.5rem; } #lab input[type=range] { width:100%; } }
+</style>
+
+<h1>Signal lab</h1><p class="tag">03 / Simulation only</p><p>Can a decoder read a noisy message? Compare the bits with a simple model of English letter frequencies. Sliders set the next draw. Switch modes to reuse the same evidence.</p>
+<section class="panel" id="lab-decode">
+  <h2>1 &middot; decode a word from weak bits</h2>
+  <p>A hidden 5-letter word is spelled out, one character at a time, as a short fixed binary code (A=00000,
+    B=00001, &hellip; each letter gets a fixed 5-bit pattern, assigned once, never from the target). For each
+    bit of each letter's code we draw <b class="mono" style="color:var(--ink)">bits/letter</b> noisy samples that
+    lean ever so slightly toward the true bit. Turn the bias up or down and watch how badly noise alone does, and
+    how much a plain English-letter-frequency prior rescues it &mdash; on the exact same samples, nothing redrawn.</p>
+  <div class="row">
+    <label>bias (edge per bit) <input type="range" id="lab-bias" min="0" max="40" value="6" step="1"></label>
+    <span class="mono stat" id="lab-bias-val">p=0.53</span>
+  </div>
+  <div class="row">
+    <label>bits sampled per code-bit <input type="range" id="lab-nbits" min="1" max="2000" value="40" step="1"></label>
+    <span class="mono stat" id="lab-nbits-val">40</span>
+  </div>
+  <div class="row">
+    <button class="primary" id="lab-draw" type="button">draw a word &amp; samples</button>
+    <button id="lab-mode-ev" type="button" data-mode="ev">evidence&nbsp;only</button>
+    <button id="lab-mode-lm" type="button" data-mode="lm">language&nbsp;only</button>
+    <button id="lab-mode-combo" type="button" data-mode="combo" class="active">combined</button>
+  </div>
+  <p class="word" id="lab-word">draw to begin&hellip;</p>
+  <p class="stat" id="lab-score"></p>
+  <details>
+    <summary>why this isn't a leak</summary>
+    <p>The letter&rarr;code table is a fixed constant written once in the script, independent of any run. Evidence
+      bits are generated as <code class="mono">random() &lt; 0.5 + edge</code> when the true code-bit is 1, and the
+      mirror for 0 &mdash; i.e. a noisy channel around a <em>known, public</em> code, not a hint about the letter
+      itself. "language only" mode never looks at the evidence bits at all; it just picks the most common letters
+      per English unigram frequency. "combined" multiplies the evidence likelihood by that same frequency prior.
+      Same draw, three readings &mdash; toggle the buttons, nothing redraws.</p>
+  </details>
+</section>
+
+<section class="panel" id="lab-scale">
+  <h2>2 &middot; how weak is weak, at scale</h2>
+  <p>A one-in-a-thousand lean per bit looks like nothing over a hundred bits. Stack millions of them and the
+    cumulative advantage becomes visible &mdash; that's the whole premise of a weak-signal claim, and also the
+    whole reason sample size has to be fixed in advance.</p>
+  <div class="row">
+    <label>per-bit edge <input type="range" id="lab-scale-edge" min="1" max="50" value="5" step="1"></label>
+    <span class="mono stat" id="lab-scale-edge-val">0.005</span>
+  </div>
+  <div class="row">
+    <label>bits (log scale) <input type="range" id="lab-scale-n" min="2" max="7" value="5" step="0.1"></label>
+    <span class="mono stat" id="lab-scale-n-val">100,000</span>
+  </div>
+  <canvas id="lab-scale-canvas" width="900" height="220" aria-label="cumulative advantage vs bits drawn"></canvas>
+  <p class="stat" id="lab-scale-stat"></p>
+</section>
+
+<section class="panel" id="lab-bias-demo">
+  <h2>3 &middot; selection bias &amp; early stopping</h2>
+  <p>Run a batch of fair-coin trials. "Fixed-N" reports the one pre-registered trial. "Best of batch" silently
+    picks the trial that happened to look best. "Peek &amp; stop" follows trial 1 from flip 20 through 400 but stops the instant it
+    crosses a threshold, then calls that a finding. All three are flipping the same fair coin.</p>
+  <div class="row">
+    <button class="primary" id="lab-run-batch" type="button">run a batch of 40 trials</button>
+  </div>
+  <div class="row" id="lab-bias-results"></div>
+  <table id="lab-bias-table" hidden>
+    <thead><tr><th>method</th><th>reported z</th><th>true false-positive rate</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p class="stat">For fair coins, how often does |z| reach 1.96 under each rule? Rates below use the binomial distribution for 400 flips and count first crossings for the stopping rule.</p>
+</section>
+<script>
+"use strict";
+(function () {
+  const root = document.getElementById("lab");
+  if (!root) return;
+  const $ = (id) => root.querySelector("#" + id);
+
+  // --- fixed letter codes, never derived from any target ------------------
+  const ALPHA = "abcdefghijklmnopqrstuvwxyz";
+  const CODE = {};
+  ALPHA.split("").forEach((c, i) => { CODE[c] = i.toString(2).padStart(5, "0"); });
+  // rough English unigram frequencies (public constant, not sample-derived)
+  const FREQ = {a:8.2,b:1.5,c:2.8,d:4.3,e:12.7,f:2.2,g:2.0,h:6.1,i:7.0,j:0.15,k:0.77,
+    l:4.0,m:2.4,n:6.7,o:7.5,p:1.9,q:0.095,r:6.0,s:6.3,t:9.1,u:2.8,v:0.98,w:2.4,x:0.15,y:2.0,z:0.074};
+  const WORDS = ["coast","grain","flint","amber","orbit","salve","ridge","vowel","trace","linen",
+    "frost","maple","quest","brisk","dwell","plume","stern","whirl","yield","zonal"];
+
+  function rand() { return Math.random(); }
+  function pick(a) { return a[Math.floor(rand() * a.length)]; }
+
+  // --- panel 1: decode ------------------------------------------------------
+  let sampleEdge = 0;
+  let target = "", samples = []; // samples[letterIdx][bitIdx] = array of 0/1 draws
+
+  function drawWord() {
+    target = pick(WORDS);
+    const edge = parseInt($("lab-bias").value, 10) / 100;   // 0..0.40
+    sampleEdge = edge;
+    const n = parseInt($("lab-nbits").value, 10);
+    samples = target.split("").map((ch) => {
+      const code = CODE[ch];
+      return code.split("").map((bit) => {
+        const pTrue = bit === "1" ? 0.5 + edge : 0.5 - edge;
+        const draws = [];
+        for (let k = 0; k < n; k++) draws.push(rand() < pTrue ? 1 : 0);
+        return draws;
+      });
+    });
+    render();
+  }
+
+  function evidenceLL(letter, letterSamples) {
+    // log-likelihood of this letter's code given the observed bit samples
+    const code = CODE[letter];
+    const edge = sampleEdge;
+    let ll = 0;
+    code.split("").forEach((bit, bi) => {
+      const draws = letterSamples[bi];
+      const ones = draws.reduce((s, v) => s + v, 0);
+      const pTrue = bit === "1" ? 0.5 + edge : 0.5 - edge;
+      const pFalse = bit === "1" ? 0.5 - edge : 0.5 + edge;
+      ll += ones * Math.log(Math.max(pTrue, 1e-9)) + (draws.length - ones) * Math.log(Math.max(1 - pTrue, 1e-9));
+    });
+    return ll;
+  }
+
+  function decodeLetter(letterSamples, mode) {
+    let best = null, bestScore = -Infinity;
+    for (const ch of ALPHA) {
+      let score = 0;
+      if (mode === "ev" || mode === "combo") score += evidenceLL(ch, letterSamples);
+      if (mode === "lm" || mode === "combo") score += Math.log(FREQ[ch] / 100);
+      if (score > bestScore) { bestScore = score; best = ch; }
+    }
+    return best;
+  }
+
+  let currentMode = "combo";
+  function render() {
+    if (!samples.length) return;
+    let correct = 0, html = "";
+    target.split("").forEach((ch, i) => {
+      const guess = decodeLetter(samples[i], currentMode);
+      const ok = guess === ch;
+      if (ok) correct++;
+      html += `<span class="${ok ? "ok" : "bad"}">${guess}</span>`;
+    });
+    $("lab-word").innerHTML = html + ` <span class="mono" style="color:var(--muted)">(target: ${target})</span>`;
+    $("lab-score").textContent = `${correct}/${target.length} letters correct · draw: p=${(0.5+sampleEdge).toFixed(2)}, ${samples[0][0].length} samples per bit`;
+  }
+
+  ["lab-mode-ev", "lab-mode-lm", "lab-mode-combo"].forEach((id) => {
+    $(id).addEventListener("click", () => {
+      currentMode = $(id).dataset.mode;
+      ["lab-mode-ev", "lab-mode-lm", "lab-mode-combo"].forEach((x) => $(x).classList.toggle("active", x === id));
+      render();
+    });
+  });
+  $("lab-draw").addEventListener("click", drawWord);
+  $("lab-bias").addEventListener("input", () => {
+    const edge = parseInt($("lab-bias").value, 10) / 100;
+    $("lab-bias-val").textContent = "p=" + (0.5 + edge).toFixed(3);
+  });
+  $("lab-nbits").addEventListener("input", () => { $("lab-nbits-val").textContent = $("lab-nbits").value; });
+  $("lab-bias-val").textContent = "p=" + (0.5 + parseInt($("lab-bias").value, 10) / 100).toFixed(3);
+  $("lab-nbits-val").textContent = $("lab-nbits").value;
+
+  // --- panel 2: scale -------------------------------------------------------
+  function drawScale() {
+    const edge = parseInt($("lab-scale-edge").value, 10) / 1000;
+    const logN = parseFloat($("lab-scale-n").value);
+    const n = Math.round(Math.pow(10, logN));
+    $("lab-scale-edge-val").textContent = edge.toFixed(3);
+    $("lab-scale-n-val").textContent = n.toLocaleString();
+    const canvas = $("lab-scale-canvas");
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = "#3a362e";
+    ctx.beginPath(); ctx.moveTo(40, H - 30); ctx.lineTo(W - 10, H - 30); ctx.moveTo(40, 10); ctx.lineTo(40, H - 30); ctx.stroke();
+    const steps = 200;
+    const zAtEnd = edge * Math.sqrt(n) / 0.5; // approx z of mean vs 0.5, sd=0.5/sqrt(n)
+    ctx.strokeStyle = "#7ddc8c"; ctx.lineWidth = 2; ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const frac = i / steps;
+      const ni = Math.max(1, n * frac);
+      const z = edge * Math.sqrt(ni) / 0.5;
+      const x = 40 + frac * (W - 50);
+      const y = H - 30 - Math.min(1, z / Math.max(zAtEnd, 2.5)) * (H - 50);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = "#e8b85c"; ctx.setLineDash([4, 4]); ctx.beginPath();
+    const yThresh = H - 30 - Math.min(1, 1.96 / Math.max(zAtEnd, 2.5)) * (H - 50);
+    ctx.moveTo(40, yThresh); ctx.lineTo(W - 10, yThresh); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "#9a9488"; ctx.font = "11px monospace";
+    ctx.fillText("z=1.96 (p=.05, two-sided)", 46, yThresh - 6);
+    $("lab-scale-stat").innerHTML =
+      `at <b>${n.toLocaleString()}</b> bits and edge <b>${edge.toFixed(3)}</b>, cumulative z &approx; <b>${zAtEnd.toFixed(2)}</b>` +
+      (zAtEnd >= 1.96 ? ` &mdash; past the dashed line.` : ` &mdash; still below the dashed line.`);
+  }
+  $("lab-scale-edge").addEventListener("input", drawScale);
+  $("lab-scale-n").addEventListener("input", drawScale);
+
+  // --- panel 3: selection bias & early stopping ------------------------------
+  function erf(x) {
+    const s = x < 0 ? -1 : 1; x = Math.abs(x);
+    const a1=0.254829592,a2=-0.284496736,a3=1.421413741,a4=-1.453152027,a5=1.061405429,p=0.3275911;
+    const t = 1 / (1 + p * x);
+    const y = 1 - (((((a5*t+a4)*t)+a3)*t+a2)*t+a1)*t*Math.exp(-x*x);
+    return s * y;
+  }
+  function pFromZ(z) { return 1 - 0.5 * (1 + erf(Math.abs(z) / Math.SQRT2)); } // one-sided tail
+
+  function binomZ(heads, n) { const p = heads / n; return (p - 0.5) / (0.5 / Math.sqrt(n)); }
+
+  function runBatch() {
+    const TRIALS = 40, N = 400, THRESH = 1.96;
+    const zs = [];
+    for (let t = 0; t < TRIALS; t++) {
+      let heads = 0, crossed = null;
+      for (let i = 1; i <= N; i++) {
+        if (rand() < 0.5) heads++;
+        if (crossed === null && i >= 20) {
+          const z = binomZ(heads, i);
+          if (Math.abs(z) >= THRESH) crossed = z;
+        }
+      }
+      zs.push({ fixed: binomZ(heads, N), early: crossed !== null ? crossed : binomZ(heads, N), stopped: crossed !== null });
+    }
+    const fixedPick = zs[0].fixed;
+    const bestPick = zs.reduce((a, b) => Math.abs(b.fixed) > Math.abs(a.fixed) ? b : a).fixed;
+    const crossed = zs[0].stopped;
+    const earlyPick = zs[0].early;
+
+    $("lab-bias-results").innerHTML =
+      `<span class="stat">fixed-N (trial 1): <b>z=${fixedPick.toFixed(2)}</b></span>` +
+      `<span class="stat">best of ${TRIALS}: <b class="${Math.abs(bestPick) >= THRESH ? "flagged" : ""}">z=${bestPick.toFixed(2)}</b></span>` +
+      `<span class="stat">peek &amp; stop: <b class="${crossed ? "flagged" : ""}">${crossed ? "z=" + earlyPick.toFixed(2) + " (threshold reached)" : "never crossed, ran full N"}</b></span>`;
+
+    const tbody = root.querySelector("#lab-bias-table tbody");
+    tbody.innerHTML = "";
+    const rows = [
+      ["Trial 1 at 400 flips", fixedPick, "5.10%"],
+      ["Best of 40 at 400 flips", bestPick, "87.70%"],
+      ["Trial 1, check flips 20–400", earlyPick, "36.24%"],
+    ];
+    rows.forEach(([label, z, rate]) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${label}</td><td class="mono">${z.toFixed(2)}</td><td>${rate}</td>`;
+      tbody.appendChild(tr);
+    });
+    root.querySelector("#lab-bias-table").hidden = false;
+  }
+  $("lab-run-batch").addEventListener("click", runBatch);
+
+  drawWord();
+  drawScale();
+})();
+</script>
+</section>
+<section id="archive" hidden>
+<style>
+  #archive{--ink:#f0ead6;--muted:#9a9488;--green:#3ddc84;--amber:#e8a33d;--line:#2b2b26;--panel:#15140f;--mono:'JetBrains Mono',ui-monospace,'SF Mono',Consolas,monospace;
+    max-width:1080px;margin:0 auto;padding:1.5rem clamp(1rem,3vw,2rem) 3rem;color:var(--ink);font-family:var(--mono);background:#0b0a08;}
+  #archive *{box-sizing:border-box;}
+  #archive h1{font-size:clamp(1.3rem,3vw,1.8rem);margin:0 0 .25rem;letter-spacing:.02em;}
+  #archive h2{font-size:1rem;text-transform:uppercase;letter-spacing:.08em;color:var(--green);border-bottom:1px solid var(--line);padding-bottom:.4rem;margin:2rem 0 1rem;}
+  #archive p{line-height:1.55;color:var(--ink);margin:.5rem 0;}
+  #archive a{color:var(--amber);text-decoration:underline dotted;}
+  #archive a:hover{color:var(--green);}
+  #archive .sub{color:var(--muted);margin-bottom:1.5rem;}
+  #archive .row{display:flex;flex-wrap:wrap;gap:.9rem;}
+  #archive .tag{display:inline-block;font-family:var(--mono);text-transform:uppercase;font-size:.65rem;letter-spacing:.08em;color:var(--green);border:1px solid var(--line);border-radius:3px;padding:.15rem .4rem;background:var(--panel);}
+  #archive button{font-family:var(--mono);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:.5rem 1rem;cursor:pointer;font-size:.85rem;}
+  #archive button:hover{border-color:var(--green);color:var(--green);}
+  #archive button.primary{background:var(--green);color:#06130a;border-color:var(--green);font-weight:600;}
+  #archive button.primary:hover{background:var(--amber);border-color:var(--amber);color:#1a0f00;}
+  #archive .card{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:1rem 1.1rem;flex:1 1 300px;min-width:260px;}
+  #archive .card h3{margin:.1rem 0 .3rem;font-size:1rem;color:var(--ink);}
+  #archive .card .meta{color:var(--muted);font-size:.78rem;margin-bottom:.5rem;}
+  #archive .verdict{font-size:.82rem;color:var(--amber);}
+  #archive .cite{font-size:.72rem;color:var(--muted);}
+  #archive details{border:1px solid var(--line);border-radius:6px;background:var(--panel);margin:.6rem 0;padding:.5rem .8rem;}
+  #archive summary{cursor:pointer;color:var(--green);font-size:.85rem;}
+  #archive .timeline{position:relative;padding-left:1.1rem;border-left:2px dashed var(--line);display:flex;flex-direction:column;gap:1.4rem;margin:1.5rem 0;}
+  #archive .tl-item{position:relative;}
+  #archive .tl-item::before{content:"";position:absolute;left:-1.42rem;top:.2rem;width:.6rem;height:.6rem;border-radius:50%;background:var(--green);box-shadow:0 0 6px var(--green);}
+  #archive .tl-item .yr{font-size:.72rem;color:var(--amber);letter-spacing:.06em;}
+  #archive .criticism{border-left:3px solid var(--amber);padding-left:.7rem;margin:.6rem 0;font-size:.85rem;color:var(--muted);}
+  @media(max-width:380px){#archive .card{min-width:100%;}}
+</style>
+
+<h1>Field Archive: Machines That Listened for Minds</h1>
+<p class="sub">A scored, skeptical tour of four decades of random-number telepathy research &mdash; the lamp rings, the spy program, the lab that ran for 28 years, and the meta-analysis that tried to settle it. <span class="tag">tiny effects</span> <span class="tag">contested stats</span> <span class="tag">real citations</span></p>
+
+<div class="timeline">
+
+  <div class="tl-item">
+    <div class="yr">1969&ndash;1970s &middot; Helmut Schmidt</div>
+    <h3>A circle of lamps, wired to radioactive decay</h3>
+    <p>Boeing physicist Helmut Schmidt built a true-random generator: strontium-90 decay stopping a high-speed binary counter, driving a ring of lamps that a subject tried to steer clockwise or counterclockwise. His selected subjects scored just under 52% against a 50% chance baseline &mdash; tiny, but "highly significant given the enormous number of trials" over hundreds of thousands of guesses.</p>
+    <p class="criticism">Criticism: Schmidt pre-screened for high scorers before running formal tests &mdash; a design choice that inflates an effect whether or not it's real. Early pilot runs also scored significantly <em>below</em> chance, in the wrong direction.</p>
+    <p class="cite">Schmidt, H. (1970), <em>J. Parapsychology</em> 34 &middot; <a href="https://psi-encyclopedia.spr.ac.uk/articles/helmut-schmidt/" rel="noopener" target="_blank">Psi Encyclopedia summary</a></p>
+  </div>
+
+  <div class="tl-item">
+    <div class="yr">1972&ndash;1995 &middot; SRI / Project Stargate</div>
+    <h3>The CIA pays for remote viewing, then audits it</h3>
+    <p>Targ and Puthoff's 1974 <em>Nature</em> paper reported shielded-room "remote viewing" hits with Uri Geller and Pat Price. Two decades and one CIA-commissioned review later, statistician Jessica Utts called the lab results evidence of a real effect; psychologist Ray Hyman called it premature and unreplicated. The agency's own conclusion: not usable for intelligence work.</p>
+    <p class="criticism">Criticism: a declassified program verdict literally split down the middle between its own reviewers &mdash; the textbook case of "statistical anomaly" never becoming "usable channel."</p>
+    <p class="cite">Targ &amp; Puthoff (1974), <em>Nature</em> 251 &middot; <a href="https://irp.fas.org/program/collect/stargate.htm" rel="noopener" target="_blank">AIR review via FAS</a></p>
+  </div>
+
+  <div class="tl-item">
+    <div class="yr">1979&ndash;2007 &middot; Princeton PEAR</div>
+    <h3>91 operators, 2.5 million trials, one tiny number</h3>
+    <p>Robert Jahn and Brenda Dunne's Engineering Anomalies Research lab ran electron-tunnelling random generators for 28 years. Operators pre-declared HI, LO, or baseline intent; the benchmark run separated HI from LO at z &asymp; 4 (p &asymp; 7&times;10&#8315;&#8309;). Pooled across a 12-year, 1,000+ series review, the composite exceeded 7 sigma &mdash; with an absolute effect of roughly one part in ten thousand per bit.</p>
+    <p class="criticism">Criticism: an effect that small, that diffuse, surviving only through enormous aggregation, is exactly what you'd also expect from subtle selection or analysis flexibility over three decades. PEAR closed without independent replication at scale.</p>
+    <p class="cite">Jahn et al. (1997), <em>J. Scientific Exploration</em> 11(3) &middot; <a href="https://psi-encyclopedia.spr.ac.uk/articles/princeton-engineering-anomalies-research-pear/" rel="noopener" target="_blank">Psi Encyclopedia: PEAR</a></p>
+  </div>
+
+  <div class="tl-item">
+    <div class="yr">1998&ndash;present &middot; Global Consciousness Project</div>
+    <h3>65 random generators, watching the whole planet at once</h3>
+    <p>Ex-PEAR researcher Roger Nelson networked hardware RNGs worldwide, logging a 200-bit trial every second, to test whether mass attention during world events nudges the output. By 2011, Nelson and Bancel's formal replication series &mdash; over 345 pre-registered tests &mdash; rejected the null by more than six standard deviations.</p>
+    <p class="criticism">Criticism: critics argue the choice of which "events" and time windows count is itself a researcher degree of freedom; a reanalysis of the 9/11 result showed it was sensitive to exactly that choice.</p>
+    <p class="cite">Nelson &amp; Bancel (2011), <em>Explore</em> 7(6) &middot; <a href="https://pubmed.ncbi.nlm.nih.gov/22051562/" rel="noopener" target="_blank">PubMed abstract</a></p>
+  </div>
+
+  <div class="tl-item">
+    <div class="yr">2006 &middot; The meta-analysis</div>
+    <h3>380 studies, boiled down to one honest verdict</h3>
+    <p>Bösch, Steinkamp &amp; Boller pooled 380 RNG-intention studies in <em>Psychological Bulletin</em>. Verdict: a significant but very small overall effect &mdash; one that shrank as sample sizes grew and varied wildly between studies. Their own Monte Carlo simulation showed that exact pattern is also what publication bias looks like.</p>
+    <p class="criticism">Criticism (from proponents, not skeptics): Radin, Nelson, Dobyns &amp; Houtkooper replied in the same journal that the 380 studies still constitute evidence for psychokinesis. Neither side's math is in dispute &mdash; the interpretation is.</p>
+    <p class="cite">Bösch, Steinkamp &amp; Boller (2006), <em>Psychological Bulletin</em> 132(4) &middot; <a href="https://psycnet.apa.org/doi/10.1037/0033-2909.132.4.497" rel="noopener" target="_blank">APA PsycNet</a></p>
+  </div>
+
 </div>
 
-<div class="page" id="results" hidden></div>
+<h2>What's actually buildable from this</h2>
+<div class="row">
+  <div class="card">
+    <h3>Schmidt-scale lean</h3>
+    <div class="meta">~52% per bit</div>
+    <p>Detectable solo, in about 25 blocks of 200 bits. The only effect size a hobbyist rig can realistically test.</p>
+    <div class="verdict">feasible</div>
+  </div>
+  <div class="card">
+    <h3>PEAR-scale lean</h3>
+    <div class="meta">~0.0001 per bit</div>
+    <p>Needs on the order of 196 million bits to detect at conventional power &mdash; "not a solo project," as the source survey puts it.</p>
+    <div class="verdict">not feasible solo</div>
+  </div>
+  <div class="card">
+    <h3>The honest design rule</h3>
+    <div class="meta">from all four programs</div>
+    <p>Pre-declare intention and stopping rules before data exists. Log every timestamp. A null result has to stay visible, not get smoothed over by a fluent narrator.</p>
+    <div class="verdict">non-negotiable</div>
+  </div>
+</div>
 
-<main id="sit" aria-live="polite">
-  <canvas id="trace" aria-hidden="true"></canvas>
+<details>
+  <summary>Why none of this is a mental keyboard yet</summary>
+  <p>Across Schmidt, PEAR and the GCP, the strongest reported leans are on the order of one part in ten thousand per bit, visible only after millions of trials. No program here demonstrates a usable "willed letter" channel &mdash; an 8-bit byte has 256 possible values, and even a real Schmidt-scale lean only nudges an exact 8-bit match from 0.39% to 0.46%. Any interface built on this literature has to aggregate, score probabilistically, and show its uncertainty, or it's theatre wearing a lab coat.</p>
+</details>
+
+<div class="row" style="margin-top:1.5rem">
+  <button class="primary" data-go="lamps">Try the lamp ring &rarr;</button>
+</div>
+
+</section>
+</main><footer><span>No accounts · No uploads</span><a href="https://github.com/4-R-C-4-N-4/antenna" target="_blank" rel="noopener">Source &amp; installation ↗</a></footer>
+<div id="sit" aria-live="polite">
   <button id="quit" type="button">Quit</button>
   <div id="count"></div>
   <div id="cue">
     <h1 id="word"></h1>
     <p id="sub"></p>
-    <p id="status" role="status"></p>
+    <canvas id="trace" aria-hidden="true"></canvas><p id="status" role="status"></p>
     <p id="hint"></p>
   </div>
-  <button id="next" type="button">Next</button>
+  <button class="primary" id="next" type="button">Next</button>
   <div id="bar" aria-hidden="true"></div>
-</main>
+</div>
 
 <script>
 "use strict";
 (function () {
-  const RATE = 20, HOLD_BITS = 100, PER_ARM = 10;
+  const RATE = 20, HOLD_BITS = 100;
   const REPO = "https://github.com/4-R-C-4-N-4/antenna";
   const $ = (id) => document.getElementById(id);
   const store = (() => { try { return window.localStorage; } catch (e) { return null; } })();
@@ -147,12 +956,13 @@
   function startRun() {
     opts = { trace: $("opt-trace").checked, feedback: $("opt-feedback").checked };
     const arms = [];
-    for (let i = 0; i < PER_ARM; i++) arms.push(1, 0);
+    for (let i = 0; i < Number($("length").value)/2; i++) arms.push(1, 0);
     slots = shuffle(arms);
     idx = -1; results = [];
     $("results").hidden = true;
-    sizeCanvas();
+    initAudio();
     nextSlot();
+    $("word").tabIndex=-1; $("word").focus();
   }
 
   function nextSlot() {
@@ -164,17 +974,19 @@
     $("word").textContent = hi ? "HI" : "LO";
     $("word").style.color = "";
     $("sub").textContent = hi ? "push the stream up" : "push the stream down";
+    if(view==='lamps') $('sub').textContent=hi?'push clockwise':'push counterclockwise';
     $("status").textContent = "";
     $("hint").textContent = "hold space, or press and hold the screen";
     $("count").textContent = (idx + 1) + " / " + slots.length;
     $("bar").style.width = "0";
     $("next").textContent = "Next";
-    clearTrace();
+    sizeCanvas(); clearTrace(); $("word").focus();
   }
 
   function press(input) {
     if (phase !== "armed") return;
     setPhase("holding");
+    $("hint").textContent="Keep holding until the bar fills";
     hold = { bits: [], t0: performance.now(), input: input, timer: 0 };
     tick();
   }
@@ -182,23 +994,25 @@
   // Draw every bit that is already due. Browsers may delay timers, so a hold is
   // always 5 s of wall time, and a release after the last deadline is too late to count.
   function catchUp() {
-    while (hold.bits.length < HOLD_BITS && performance.now() + 1 >= hold.t0 + hold.bits.length * 1000 / RATE) {
+    while (hold.bits.length < HOLD_BITS && performance.now() >= hold.t0 + (hold.bits.length+1) * 1000 / RATE) {
       hold.bits.push(randBit());
     }
   }
 
   function tick() {
     if (!hold) return;
+    if(document.hidden)return abort("focus");
     catchUp();
     $("bar").style.width = (100 * hold.bits.length / HOLD_BITS) + "%";
     if (opts.trace) drawTrace(hold.bits, slots[idx] === 1);
     if (hold.bits.length >= HOLD_BITS) return seal(true, null);
-    const nextDue = hold.t0 + hold.bits.length * 1000 / RATE;
+    const nextDue = hold.t0 + (hold.bits.length+1) * 1000 / RATE;
     hold.timer = setTimeout(tick, Math.max(0, nextDue - performance.now()));
   }
 
   function abort(reason) {
     if (phase !== "holding") return;
+    if(reason === "focus") return seal(false, reason);
     catchUp();
     if (hold.bits.length >= HOLD_BITS) seal(true, null);
     else seal(false, reason);
@@ -209,7 +1023,7 @@
     const target = slots[idx];
     const ones = hold.bits.reduce((a, b) => a + b, 0);
     const n = hold.bits.length;
-    results.push({ target, completed, reason, n, ones });
+    results.push({ bits: hold.bits, target, completed, reason, n, ones });
     hold = null;
     setPhase("sealed");
     if (completed) {
@@ -228,18 +1042,19 @@
     if (hold) { clearTimeout(hold.timer); hold = null; }
     phase = "idle";
     document.body.className = "";
-    renderHistory();
+    keyDown=false; pointerId=null; station("intro");
   }
 
   // --- input ---------------------------------------------------------------
   window.addEventListener("keydown", (e) => {
     if (!document.body.classList.contains("sitting")) return;
     if (e.code === "Space") {
+      if(e.target.closest?.("button")) return;
       e.preventDefault();
       if (e.repeat || keyDown) return;
       keyDown = true;
       press("key");
-    } else if (e.key === "Enter" && phase === "sealed") {
+    } else if (e.key === "Enter" && phase === "sealed" && e.target !== $("quit") && !e.repeat) {
       e.preventDefault(); nextSlot();
     } else if (e.key === "Escape" && phase !== "holding") {
       quit();
@@ -252,7 +1067,7 @@
   });
   const sit = $("sit");
   sit.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button") || phase !== "armed" || pointerId !== null) return;
+    if (!e.isPrimary || e.button!==0 || e.target.closest("button") || phase !== "armed" || pointerId !== null) return;
     pointerId = e.pointerId;
     try { sit.setPointerCapture(e.pointerId); } catch (err) { /* capture is best effort */ }
     press("pointer");
@@ -265,34 +1080,85 @@
   sit.addEventListener("pointerup", pointerEnd);
   sit.addEventListener("pointercancel", pointerEnd);
   sit.addEventListener("lostpointercapture", pointerEnd);
-  window.addEventListener("blur", () => { keyDown = false; abort("focus"); });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) { keyDown = false; abort("focus"); } });
+  window.addEventListener("blur", () => { pointerId=null; keyDown = false; abort("focus"); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { pointerId=null; keyDown = false; abort("focus"); } });
   $("next").addEventListener("click", () => { if (phase === "sealed") nextSlot(); else if (phase === "armed") { /* ignore */ } });
   $("quit").addEventListener("click", quit);
   $("start").addEventListener("click", startRun);
 
-  // --- trace -----------------------------------------------------------------
-  const cv = $("trace"), cx = cv.getContext("2d");
-  function sizeCanvas() {
-    const r = window.devicePixelRatio || 1;
-    cv.width = Math.floor(innerWidth * r); cv.height = Math.floor(innerHeight * r);
-  }
-  window.addEventListener("resize", () => { if (phase !== "idle") sizeCanvas(); });
-  function clearTrace() { cx.clearRect(0, 0, cv.width, cv.height); }
-  function drawTrace(bits, hi) {
-    const w = cv.width, h = cv.height, mid = h / 2, step = w / HOLD_BITS;
-    const amp = (h * 0.4) / Math.sqrt(HOLD_BITS) / 1.5;      // ~1.5 sd of a full walk reaches 40% height
-    clearTrace();
-    cx.lineWidth = Math.max(1, (window.devicePixelRatio || 1) * 1.5);
-    cx.strokeStyle = "#2a2a30";
-    cx.beginPath(); cx.moveTo(0, mid); cx.lineTo(w, mid); cx.stroke();
-    cx.strokeStyle = hi ? "#8fd3ff" : "#ffb38f";
-    cx.beginPath(); cx.moveTo(0, mid);
-    let s = 0;
-    for (let i = 0; i < bits.length; i++) { s += bits[i] ? 1 : -1; cx.lineTo((i + 1) * step, mid - s * amp); }
-    cx.stroke();
-  }
 
+  let view='scope', audio;
+  const cv=$('trace');
+  function initAudio(){
+    if($('sound').checked && opts.trace && window.AudioContext){
+      try{audio ??= new AudioContext(); audio.resume().catch(()=>{});}catch{audio=null;}
+    }
+  }
+  function tone(s){
+    if(!audio || !$('sound').checked) return;
+    const o=audio.createOscillator(), g=audio.createGain(), t=audio.currentTime;
+    o.frequency.value=280*Math.pow(2,Math.tanh(s/15));
+    g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(.035,t+.008);
+    g.gain.linearRampToValueAtTime(0,t+.045); o.connect(g).connect(audio.destination);
+    o.start();o.stop(t+.05);
+  }
+  function sizeCanvas(){cv.width=840; cv.height=470;}
+  function clearTrace(){cv.getContext('2d').clearRect(0,0,840,470);}
+  function drawTrace(bits){paint(cv,bits);tone(sum(bits)*2-bits.length);}
+  function paint(canvas,bits){
+    const c=canvas.getContext('2d'), walk=[0];
+    for(const b of bits) walk.push(walk.at(-1)+(b?1:-1));
+    const net=walk.at(-1), scale=178/Math.max(14,...walk.map(Math.abs));
+    c.save();c.clearRect(0,0,840,470);
+    c.fillStyle='#43805a55';
+    for(let i=0;i<=20;i++) c.fillRect(i*42,0,1,470);
+    for(let i=-5;i<=5;i++) c.fillRect(0,235+i*42,840,1);
+    c.fillStyle='#76be8c88';
+    for(let x=0;x<840;x+=10.5)c.fillRect(x,231,1.5,8);
+    for(let y=4;y<470;y+=10.5)c.fillRect(416,y,8,1.5);
+    c.strokeStyle=c.fillStyle=c.shadowColor='#91ffb1';c.shadowBlur=12;c.lineWidth=4;
+    const dot=(x,y,r)=>{c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fill();};
+    if(view==='scope'){
+      c.beginPath();walk.forEach((s,i)=>c.lineTo(20+i*8,235-scale*s));c.stroke();
+      dot(20+bits.length*8,235-net*scale,7);
+    }else if(view==='lamps'){
+      for(let i=0;i<32;i++){
+        const a=i*Math.PI/16;
+        c.globalAlpha=(net-i)%32===0?1:.18;
+        dot(420+176*Math.sin(a),235-176*Math.cos(a),12);
+      }
+      c.globalAlpha=1;c.font='bold 54px monospace';c.textAlign='center';c.fillText((net>0?'+':'')+net,420,252);
+    }else{
+      for(let i=0;i<420;i++){
+        const x=(i*73+bits.length*3)%840;
+        const j=Math.round(x*bits.length/840);
+        c.globalAlpha=.4+.6*Math.abs(Math.sin(i));
+        dot(x,235-walk[j]*scale+Math.sin(i*13)*Math.cos(i*37)*48,1+i%4);
+      }
+    }
+    c.restore();
+  }
+  const sample=Array.from({length:100},(_,i)=>+(Math.sin(i*1.46)+.6*Math.cos(i*.35)+.85*Math.sin(i*.12)-.15>0));
+  function choose(mode){
+    view=mode;
+    document.querySelectorAll('#intro [data-view]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===mode));
+    $('legend').textContent={scope:'Each 1 steps up, each 0 steps down. The center line is a tie.',lamps:'One lamp per step. Ones turn clockwise, zeros counterclockwise. The center shows net steps.',field:'Particles follow the running balance. Ones lift the field, zeros pull it down.'}[mode];
+    paint($('preview'),sample);
+  }
+  document.querySelectorAll('#intro [data-view]').forEach(b=>b.onclick=()=>choose(b.dataset.view));
+  choose(view);
+  $('length').onchange=()=>{$('start').textContent=`Start ${$('length').value} holds →`;};
+  function station(id){
+    if(id==='lamps'){choose('lamps');id='intro';}
+    if(!$(id)) return;
+    document.querySelectorAll('main > section').forEach(s=>s.hidden=s.id!==id);
+    document.querySelectorAll('nav button').forEach(b=>{
+      if(b.dataset.go===id)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
+    });
+    if(id==='book') renderHistory();
+    document.dispatchEvent(new Event('stationchange'));window.scrollTo(0,0);
+  }
+  document.addEventListener('click',e=>{const b=e.target.closest('[data-go]');if(b)station(b.dataset.go);});
   // --- statistics --------------------------------------------------------------
   function erfc(x) {   // Numerical Recipes erfcc, |error| < 1.2e-7
     const z = Math.abs(x), t = 1 / (1 + 0.5 * z);
@@ -320,29 +1186,31 @@
 
   function verdict(p) {
     if (!(p >= 0)) return "Not enough finished holds to say anything.";
-    if (p < 0.01) return "That's unusual: luck does this less than 1 time in 100. One run proves nothing, though. Try a few more.";
-    if (p < 0.05) return "A little above luck, but luck does this about 1 run in 20. Try again and see if it holds.";
+    if (p < 0.01) return "That's unusual: luck does this less than 1 time in 100. That alone does not establish an effect.";
+    if(p<.05) return 'Farther from 50% than usual. Even a fair stream sometimes does this.';
     return "That's what luck looks like. Most runs land here.";
   }
 
   function finish() {
     const s = summarize(results);
     const enough = s.hi.length >= 1 && s.lo.length >= 1;
-    const p = enough ? s.pz : NaN;
-    saveRun({ at: new Date().toISOString(), hiOnes: s.hiOnes, hiN: s.hiN, loOnes: s.loOnes, loN: s.loN, p: p, aborted: s.aborted });
+    const p = enough && !s.aborted ? s.pz : NaN;
+    const saved=saveRun({ at: new Date().toISOString(), hiOnes: s.hiOnes, hiN: s.hiN, loOnes: s.loOnes, loN: s.loN, p: p, aborted: s.aborted });
     phase = "idle";
     document.body.className = "";
-    const share = `antenna: ${pct(s.rate)} of my bits went the way I asked (luck gives 50%). Try it: ${location.href.split("#")[0]}`;
+    const share = `antenna: ${pct(s.rate)} of my bits went the way I asked (luck gives 50%). Try it: ${"https://4-r-c-4-n-4.github.io/antenna/"}`;
     const el = $("results");
     el.hidden = false;
     el.innerHTML = "";
     const h = (tag, text, cls, parent) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; (parent || el).appendChild(e); return e; };
     h("h1", "your run");
     if (s.n) {
-      h("p", `${pct(s.rate)} of your bits went the way you asked.`, "score");
-      h("p", `Luck alone gives about 50%. In a run this size it usually lands between ${pct(0.5 - s.half)} and ${pct(0.5 + s.half)}.`, "faint");
+      h("p", `${pct(s.rate)} of your ${s.n} bits went the way you asked.`, "score");
+      h("p", `For independent fair bits, luck gives about 50%. In a run this size it usually lands between ${pct(0.5 - s.half)} and ${pct(0.5 + s.half)}.`, "faint");
     }
-    h("p", verdict(p), "verdict");
+    h('p',s.aborted ? `${s.aborted} interrupted. Selective completion can skew this comparison.` : verdict(p),'verdict');
+    if(!saved) h('p','Notebook unavailable. This run was not saved.');
+    if(s.n) extras(s,h);
     const more = h("details");
     h("summary", "the numbers", null, more);
     const t = h("table", null, null, more);
@@ -352,47 +1220,103 @@
       ["LO (more zeros)", s.lo.length, s.loOnes, s.loN - s.loOnes, s.loN ? pct((s.loN - s.loOnes) / s.loN) : "n/a"],
     ];
     rows.forEach((r, i) => { const tr = t.insertRow(); r.forEach((c) => { const cell = document.createElement(i ? "td" : "th"); cell.textContent = c; tr.appendChild(cell); }); });
-    h("p", `In all, ${s.hits} of ${s.n} bits went your way. How often luck alone lands this far from 50%, either way: `
+    h("p", `In all, ${s.hits} of ${s.n} bits went your way. Approximation for a fixed sample of fair bits: how often luck alone lands this far from 50%, either way: `
       + `p = ${isNaN(p) ? "n/a" : fmtP(p)}.`, null, more);
     if (s.aborted) h("p", `${s.aborted} hold${s.aborted > 1 ? "s were" : " was"} released early or interrupted and ${s.aborted > 1 ? "aren't" : "isn't"} counted.`, null, more);
-    h("p", "One run is small: it can only notice a lean of about 3 points or more. The effects people claim are far smaller, "
-      + "which is why the real experiment pools many sessions.", "faint", more);
+    if(s.n){
     h("h2", "share");
     h("pre", share);
     const row = h("div", null, "row");
     const copy = document.createElement("button"); copy.textContent = "Copy"; row.appendChild(copy);
-    copy.addEventListener("click", () => { navigator.clipboard && navigator.clipboard.writeText(share).then(() => { copy.textContent = "Copied"; }); });
+    copy.addEventListener("click", () => { if(navigator.clipboard) navigator.clipboard.writeText(share).then(()=>copy.textContent='Copied',()=>copy.textContent='Select text above');else copy.textContent='Select text above'; });
+    }
+    const row=h('div',null,'row');row.style.marginTop='22px';
     const again = document.createElement("button"); again.className = "primary"; again.textContent = "Another run"; row.appendChild(again);
     again.addEventListener("click", () => { el.hidden = true; startRun(); });
     const back = document.createElement("button"); back.textContent = "Back"; row.appendChild(back);
-    back.addEventListener("click", () => { el.hidden = true; renderHistory(); window.scrollTo(0, 0); });
-    $("intro").hidden = true;
+    back.addEventListener("click", () => { station('intro'); });
+    station('results');
     window.scrollTo(0, 0);
   }
-
-  // --- history (this browser only) ----------------------------------------------
-  function loadRuns() { try { return JSON.parse(store.getItem("antenna-demo-runs") || "[]"); } catch (e) { return []; } }
-  function saveRun(r) { if (!store) return; const runs = loadRuns(); runs.push(r); try { store.setItem("antenna-demo-runs", JSON.stringify(runs.slice(-200))); } catch (e) { /* full */ } }
-  function renderHistory() {
-    $("intro").hidden = false;
-    const el = $("history"); el.innerHTML = "";
-    const runs = loadRuns();
-    if (!runs.length) return;
-    const hiO = sum(runs.map((r) => r.hiOnes)), hiN = sum(runs.map((r) => r.hiN));
-    const loO = sum(runs.map((r) => r.loOnes)), loN = sum(runs.map((r) => r.loN));
-    const n = hiN + loN, hits = hiO + loN - loO, z = n ? (hits - n / 2) / Math.sqrt(n / 4) : NaN;
-    const h2 = document.createElement("h2"); h2.textContent = "your runs so far (this browser)"; el.appendChild(h2);
-    const p = document.createElement("p");
-    p.textContent = `${runs.length} run${runs.length > 1 ? "s" : ""}: ${pct(hits / n)} of ${n} bits went your way (luck gives 50%).`;
-    el.appendChild(p);
-    const note = document.createElement("p"); note.className = "faint";
-    note.textContent = `p = ${fmtP(twoSidedP(z))}. You choose which runs to keep, so treat this as a rough guide, not a result.`;
-    el.appendChild(note);
-    const clr = document.createElement("button"); clr.textContent = "Forget these runs";
-    clr.addEventListener("click", () => { store.removeItem("antenna-demo-runs"); renderHistory(); });
-    el.appendChild(clr);
+  function download(url,name){const a=document.createElement('a');a.href=url;a.download=name;a.click();}
+  function extras(s,h){
+    const row=h('div',null,'row');
+    const button=(id,label)=>{const b=h('button',label,null,row);b.id=id;return b;};
+    const box=h('div');box.id='comparison';box.setAttribute('aria-live','polite');
+    button('simulate','Simulate 10,000 fair runs').onclick=()=>{
+      const bins=Array(101).fill(0);let extreme=0;
+      for(let i=0;i<10000;i++){
+        let count=0;
+        for(let j=0;j<s.n;j++) count+=Math.random()<.5;
+        if(Math.abs(count-s.n/2)>=Math.abs(s.hits-s.n/2))extreme++;
+        bins[Math.round(100*count/s.n)]++;
+      }
+      box.replaceChildren();
+      h('p',`${extreme.toLocaleString('en-US')} of 10,000 simulated runs of ${s.n} fair bits landed at least as far from 50% in either direction. This assumes a fixed sample without selective stops.`,null,box);
+      const chart=h('canvas',null,null,box);chart.width=800;chart.height=260;
+      const c=chart.getContext('2d'),span=Math.max(7,Math.ceil(200*s.half),Math.ceil(Math.abs(s.rate-.5)*100));
+      const pos=i=>400+(i-50)*350/span;
+      const max=Math.max(...bins);c.fillStyle='#95ffb7';
+      bins.forEach((n,i)=>c.fillRect(pos(i)-145/span,215,290/span,-190*n/max));
+      c.fillStyle='#ffb65c';c.fillRect(pos(100*s.rate)-2,10,4,210);
+      c.font='24px monospace';c.textAlign='center';for(const i of [50-span,50,50+span])c.fillText(i+'%',pos(i),246);
+      h('p','Green: fair runs by match percentage, rounded to whole points. Amber: you. Range zooms around 50%.','note',box);
+    };
+    let step=0;
+    button('replay','Replay holds').onclick=()=>{
+      box.replaceChildren();const r=s.done[step++%s.done.length];
+      h('p',`Hold ${results.indexOf(r)+1} · ${r.target?'HI':'LO'} · ${r.target?r.ones:r.n-r.ones} matches. Press Replay again for the next complete hold.`,null,box);
+      const canvas=h('canvas',null,null,box);canvas.width=840;canvas.height=470;
+      let i=matchMedia('(prefers-reduced-motion: reduce)').matches?r.n:0;
+      function frame(){if(!canvas.isConnected || $('results').hidden)return;paint(canvas,r.bits.slice(0,i));if(i++<r.n)setTimeout(frame,20);}
+      frame();
+    };
+    button('card','Save image').onclick=()=>{
+      const card=document.createElement('canvas');card.width=1080;card.height=600;
+      const c=card.getContext('2d');c.fillStyle='#101411';c.fillRect(0,0,1080,600);
+      c.fillStyle='#ffb65c';c.font='bold 32px monospace';c.fillText('ANTENNA   /   INFLUENCE   /   BROWSER DEMO',65,90);
+      c.fillStyle='#96ffb8';c.font='136px Georgia';c.fillText(pct(s.rate),60,270);
+      c.font='40px Georgia';c.fillStyle='#f4efda';c.fillText(`of ${s.n} bits went my way. Chance expects 50%.`,65,350);
+      c.font='28px monospace';c.fillText(`${s.aborted} interrupted · One run is not evidence.`,65,425);
+      c.fillText('4-r-c-4-n-4.github.io/antenna/',65,540);download(card.toDataURL(),'antenna.png');
+    };
+    h('p','Only this run can be replayed. The notebook stores totals, not raw bits.','note');
   }
-  renderHistory();
+  const key='antenna-demo-runs';
+  function loadRuns(){
+    try{
+      const items=JSON.parse(store.getItem(key) || '[]');
+      return items.every(r=>r && typeof r.at==='string' && [r.hiN,r.loN,r.hiOnes,r.loOnes].every(n=>Number.isInteger(n)&&n>=0&&n<=2000) && r.hiOnes<=r.hiN && r.loOnes<=r.loN)?items:null;
+    }catch{return null;}
+  }
+  function saveRun(r){
+    try{store.setItem(key,JSON.stringify([...loadRuns(),r].slice(-200)));return true;}catch{return false;}
+  }
+  function renderHistory(){
+    const el=$('history'),runs=loadRuns();el.replaceChildren();
+    const add=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;el.append(e);return e;};
+    if(!runs)return add('p','Storage blocked or unreadable. You can still play without saving.');
+    if(!runs.length)return add('p','No runs yet. Finish an Influence run to see it here. Simulations stay out of this book.');
+    const total=k=>sum(runs.map(r=>r[k])),hi=total('hiN'),lo=total('loN'),n=hi+lo;
+    const ratio=(a,b)=>b?pct(a/b):'—';
+    add('p',`${runs.length} runs · ${ratio(total('hiOnes')+lo-total('loOnes'),n)} matched across ${n} bits.`).className='score';
+    add('p',`HI ${ratio(total('hiOnes'),hi)} · LO ${ratio(lo-total('loOnes'),lo)} · Luck expects 50%. Only finished holds in the last 200 saved runs count. Skipping holds and choosing when to quit can skew this picture.`);
+    const graph=add('canvas','');graph.width=800;graph.height=240;
+    const c=graph.getContext('2d');c.fillStyle='#ffb65c';c.fillRect(0,120,800,2);c.fillStyle='#96ffb8';
+    const table=add('table','');
+    function line(arr){const row=table.insertRow();for(const value of arr)row.insertCell().textContent=value;}
+    line(['Date','HI','LO','All','Skipped']);
+    runs.forEach((r,i)=>{
+      const count=r.hiN+r.loN,matches=r.hiOnes+r.loN-r.loOnes;
+      if(count){c.beginPath();c.arc(10+780*(i+.5)/runs.length,220-200*matches/count,4,0,2*Math.PI);c.fill();}
+    });
+    for(const r of [...runs].reverse())line([new Date(r.at).toLocaleDateString(),ratio(r.hiOnes,r.hiN),ratio(r.loN-r.loOnes,r.loN),ratio(r.hiOnes+r.loN-r.loOnes,r.hiN+r.loN),r.aborted]);
+    graph.after(add('p','Oldest → newest · Each dot is one scored run (0–100%). Amber marks 50%.'));
+    add('button','Save JSON').onclick=()=>download('data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(runs)),'antenna-runs.json');
+    const clear=add('button','Forget runs');clear.id='forget';clear.onclick=()=>{
+      if(confirm('Erase all Antenna demo runs in this browser?')){try{store.removeItem(key);renderHistory();}catch{add('p','Could not erase local storage.');}}
+    };
+  }
 })();
 </script>
 </body>
