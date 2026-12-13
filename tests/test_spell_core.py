@@ -36,6 +36,16 @@ class AlwaysMatchRNG:
         return 0.5
 
 
+def test_decoder_has_no_target_and_distinguishes_all_codes():
+    prior = spell.smoothed_prior(skewed_probe(''))
+    for symbol in spell.ALPHABET:
+        counts = spell.simulate(symbol, 'planted', AlwaysMatchRNG())
+        assert len(counts) == 5
+        assert spell.commit_char(spell.decode(prior, counts, 'planted')) == symbol
+    assert spell.decode(prior, (100,) * 5, 'planted') == {
+        c: prior[c] * 6**500 for c in prior}
+
+
 def test_smoothed_prior_never_zero():
     prior = spell.smoothed_prior({"A": 0, "B": 5})
     assert all(w >= spell.SMOOTHING for w in prior.values())
@@ -91,7 +101,7 @@ def test_complement_invariant_bits_and_q_together():
     # identical sequence of "does this bit match the required side" facts,
     # so the resulting weights (as a function of partition shape, k and
     # n-k symmetrically swapped between modes) line up.
-    raw_draws = [0.1, 0.9, 0.2, 0.8, 0.05, 0.95] * 100
+    raw_draws = [0.1, 0.9, 0.2, 0.8, 0.05, 0.95] * 200
     planted = spell.update_weights(prior, "Z", "planted", FixedRNG(raw_draws))
     complemented = [1 - v for v in raw_draws]
     reversed_ = spell.update_weights(prior, "Z", "reversed", FixedRNG(complemented))

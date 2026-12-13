@@ -62,44 +62,20 @@ a run.
   sealed target character, the mode, or future characters. Each
   position's probe is independent of every other position.
 
-## 3. Synthetic per-character evidence (same shape as R0 §3)
+## 3. Synthetic per-character evidence (v2)
 
-Reuses R0's exact-integer likelihood update, applied once per character
-instead of once per word, as a single **1-vs-rest** split, not an
-iterative bisection: HI is always exactly `{target}`, LO is every other
-candidate in the fixed alphabet. There is nothing to search for here —
-unlike R0, which bisects a large *unknown* pool question by question,
-this simulator already knows the target (it is the character being
-spelled) — so one shared evidence draw suffices and no candidate is ever
-compared against another candidate.
+The simulator encodes the symbol index (A=0 through space=26) in five
+binary questions, least significant bit first. These splits never depend on
+the target, prefix or model. For each position it generates 200 independent
+bits with P(1) = q for a set bit and 1−q otherwise. Planted q=3/5,
+reversed q=2/5, neutral q=1/2. This deliberately strong signal is simulation
+only; no timing, recording or personal model is involved.
 
-- `q = a/b`: planted `3/5`, reversed `2/5`, neutral `1/2` — identical to
-  R0.
-- For the sealed target character `t` at this position: draw `n=40`
-  independent bits from one shared bitstream, each `1` (match) with
-  probability `q`. This is the same "simulator only" draw R0 performs:
-  real randomness (`random.SystemRandom`), never derived from the
-  model's output.
-- Likelihood ratio: the target gets weight scaled by `a^k (b-a)^(n-k)`
-  (`k` = number of matching bits); every other candidate gets
-  `a^(n-k) (b-a)^k` — the same multiplier, applied uniformly to all 26
-  non-target candidates (they are never ranked against each other, only
-  against the target).
-- Combined weight = prior weight (scaled to shared integer denominator) ×
-  likelihood. Exact integers throughout; only the displayed percentage is
-  rounded, never fed back into the update (R0 §3's rule, reused verbatim).
-- `spell.partition()` remains available as a general exact-arithmetic
-  HI/LO splitting utility (fixed in review 16 to compare `2 * acc < total`
-  rather than `acc < total / 2`, which can lose precision on large
-  integer weights) but `update_weights` above no longer calls it: an
-  earlier revision ran it iteratively (six 100-bit bisection rounds) to
-  decide HI/LO every round, which does not match this section's `n=40`
-  single-draw design above and, worse, could partition two
-  exactly-tied candidates identically on every single round forever
-  (the same static tie-break order decided every round's split the same
-  way), permanently preventing the simulator from resolving between the
-  target and an equally-weighted decoy no matter how much evidence
-  followed. The single 1-vs-rest draw has no such failure mode.
+The decoder gets only the prior, five one-counts and mode. For q=a/b and k
+ones, multiply each candidate with that position set by a^k (b−a)^(200−k),
+and every other candidate by the same expression with k replaced by 200−k.
+Use integers and rank only after all five updates. The earlier target-vs-rest
+split is prohibited: it reveals the intended letter to the decoder.
 
 ## 4. Neutral invariance (explicit, tested)
 

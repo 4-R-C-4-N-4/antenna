@@ -24,7 +24,7 @@ MODES = {
     "reversed": (2, 5),
     "neutral": (1, 2),
 }
-BITS_PER_CHAR = 40  # docs/receiver-spell.md §3: n=40, one draw per character
+BITS_PER_POSITION = 200
 SMOOTHING = 1  # Laplace +1 per symbol, fixed (docs/receiver-spell.md §2)
 SIM_LABEL = "Simulation · synthetic evidence, real model probe, no measurement"
 
@@ -50,14 +50,7 @@ def smoothed_prior(raw_counts: dict) -> dict:
 
 
 def partition(weights: dict, tiebreak_order: Sequence[str]) -> tuple[list[str], list[str]]:
-    """Split candidates into HI/LO by cumulative weight (general utility).
-
-    Sort by decreasing weight, then by a fixed tie-break order. Used by
-    tests and available for reuse; `update_weights` below no longer calls
-    this directly -- see its docstring for why (review 16: it reconciles
-    the previously-implemented multi-round bisection with the single
-    1-vs-rest draw actually documented in docs/receiver-spell.md §3).
-    """
+    """Split by cumulative mass with exact integer comparisons."""
     order = sorted(weights, key=lambda c: (-weights[c], tiebreak_order.index(c)))
     total = sum(weights.values())
     hi: list[str] = []
@@ -88,49 +81,27 @@ def draw_question_bits(side: int, q: tuple, n: int, rng: "RandomLike") -> int:
     return sum(1 for _ in range(n) if rng.random() < p_one)
 
 
-def update_weights(
-    prior: dict,
-    target: str,
-    mode: str,
-    rng: "RandomLike",
-    n_bits: int = BITS_PER_CHAR,
-) -> dict:
-    """Combine prior weights with synthetic evidence (§3).
+def simulate(target: str, mode: str, rng: RandomLike) -> tuple[int, ...]:
+    index = ALPHABET.index(target)
+    return tuple(draw_question_bits((index >> bit) & 1, MODES[mode], BITS_PER_POSITION, rng)
+                 for bit in range(5))
 
-    docs/receiver-spell.md §3 documents a *single* shared draw of `n=40`
-    bits per character, with HI = {target} and LO = every other
-    candidate (a direct 1-of-27 split, not an iterative bisection tree
-    among candidates).
 
-    Review 16 flagged that the previous implementation instead ran six
-    100-bit *iterative* partition()-based bisection questions per
-    character, reusing R0's multi-round word-decoding machinery where it
-    does not apply: R0 bisects a large *unknown* candidate pool question
-    by question because it cannot afford to ask "is it this one
-    candidate" for each candidate individually, but here the "pool" is
-    the fixed 27-symbol alphabet and the target is already known inside
-    this synthetic simulator (it is the character being spelled, chosen
-    by the caller) -- so there is nothing to search for, only one
-    evidence draw to apply. That mismatch also caused two symbols that
-    start (or become) exactly tied in weight to partition identically on
-    every single bisection round forever, since the same static
-    tie-break order decided every round's split the same way -- an
-    unbreakable tie that could stop the simulator from ever resolving
-    between the target and an equally-weighted decoy, no matter how much
-    (purely synthetic, always-favourable) evidence followed.
-
-    The single 1-vs-rest draw this function now performs has no such
-    failure mode: non-target candidates are never compared against each
-    other at all, so there is no partition left to repeat.
-    """
+def decode(prior: dict, counts: Sequence[int], mode: str) -> dict:
+    """Five fixed questions. Only the simulator knows the intended symbol."""
+    if len(counts) != 5 or any(type(k) is not int or not 0 <= k <= BITS_PER_POSITION for k in counts):
+        raise ValueError("invalid simulated counts")
     a, b = MODES[mode]
     weights = dict(prior)
-    k = draw_question_bits(1, (a, b), n_bits, rng)  # HI is always {target}
-    weights[target] = weights[target] * (a ** k) * ((b - a) ** (n_bits - k))
-    for c in weights:
-        if c != target:
-            weights[c] = weights[c] * (a ** (n_bits - k)) * ((b - a) ** k)
+    for bit, k in enumerate(counts):
+        factors = tuple(a**n * (b-a)**(BITS_PER_POSITION-n) for n in (BITS_PER_POSITION-k, k))
+        for i, symbol in enumerate(ALPHABET):
+            weights[symbol] *= factors[(i >> bit) & 1]
     return weights
+
+
+def update_weights(prior: dict, target: str, mode: str, rng: RandomLike) -> dict:
+    return decode(prior, simulate(target, mode, rng), mode)
 
 
 def rank(weights: dict) -> list[str]:

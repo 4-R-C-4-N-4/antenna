@@ -4,9 +4,9 @@ Antenna tests whether random bits sampled during a hold match the direction
 you were asked to intend. A blind session keeps the results hidden until you
 finish. A match rate near 50% is expected by chance.
 
-**Available in 0.5.0:** live practice, blind measurement, a simulated 32-word
-receiver and offline personal model fitting. The simulation works without
-any logs. The personal model does not drive the simulation.
+**0.6.0:** live practice, blind measurement, a simulated 32-word receiver,
+offline personal pattern fitting, real neutral word rounds and a local spelling
+simulation. Neither simulation needs user logs or uses a personal model.
 
 Try the browser demo: https://4-r-c-4-n-4.github.io/antenna/ (20 holds,
 then a test against chance; not part of the experiment's data).
@@ -24,15 +24,43 @@ then a test against chance; not part of the experiment's data).
 - `antenna home` → **Try receiver · simulated**. Find the assigned word in HI or LO and hold Space or the hold control until “release now”, then release. After ten questions you can replay the changing word weights. Planted and Reversed put the answer into synthetic bits; Neutral leaves every word tied. This demo never trains a model or measures your ability.
 - Close Home, then run `antenna receiver` to fit personal candidates and check earlier versions. This runs locally on demand, not as a daemon. It uses finished blind sessions from **closed UTC days** only. Live Train, demo, delayed feedback and sessions crossing UTC midnight are excluded. A fresh installation needs a finished blind session containing both HI and LO.
 - Repeat a blind plan with the same hold length, bit rate and prior during the **seven UTC days after** a candidate freezes. Run `antenna receiver` again after the day closes. It scores the earlier fit and automatically fits new candidates to new history. No new inputs means no new version. The freeze day itself is not an evaluation day.
-- Fitted rates describe the past. “Not tested yet” means no matching later day has been scored. On later days compare loss (lower is better) for chance, simple tally and the early/late model. Overlapping development windows are not independent evidence. Nothing is activated, no LLM is trained, and real word reception is not implemented.
-- Keep `models/personal/` and `receiver-catalog/` with your data when backing up. If verification fails, run `antenna verify-log` and restore any lost files from the same backup rather than resetting a freeze date.
+- Fitted rates describe the past. “Not tested yet” means no matching later day has been scored. On later days compare loss (lower is better) for chance, simple tally and the early/late model. Overlapping development windows are not independent evidence. The [pattern report](docs/receiver-patterns.md) compares those same baselines against thirds, adjacent bits and runs on matching future holds. Nothing is activated and no LLM is trained.
+- Keep `models/personal/`, `models/patterns/`, `receiver-catalog/` and `pattern-catalog/` with your data when backing up. If verification fails, run `antenna verify-log` and restore any lost files from the same backup rather than resetting a freeze date.
 
 See [receiver goals](RECEIVER-GOALS.md), [demo](docs/receiver-spec.md) and [learning contract](docs/receiver-learning.md).
 
-**Next, not shipped:** [blind word rounds](docs/receiver-real.md) will use real
-samples but start with all words equally likely. The first version tests
-recording and scoring, not word prediction. A local language model is a later,
-separate experiment.
+### Try spelling with a local language model (simulation)
+
+With Ollama running locally and the [pinned model](docs/receiver-spell.md) installed:
+
+```sh
+antenna spell --text "HI"
+antenna spell --mode neutral --text "HI"
+antenna spell                         # interactive
+```
+
+Use A–Z and spaces. The model sees only the letters already committed, not
+the intended next letter. Compare its suggestions with the combined result.
+Planted and reversed modes simulate a signal using your intended text; neutral
+leaves the model alone. Errors can change the next suggestion. This is not
+communication through measured bits. No remote fallback or personal data lookup.
+Use disposable text: command arguments may remain in shell history.
+
+### Record a [blind word round](docs/receiver-real.md) (real samples)
+
+Close Home and use a POSIX terminal supporting kitty key press and release events.
+Run `antenna round new`, then copy the printed `antenna round run ID` command.
+Find your assigned word in HI or LO. After Ready, hold Space for five seconds
+until RELEASE. Repeat for ten questions. Esc pauses and consumes an attempt;
+three aborts on a question end the round. `antenna round list` shows how to
+resume. `antenna round verify ID` checks integrity, `antenna round recover ID`
+repairs supported interruptions, and `antenna round stop ID` ends permanently.
+
+`antenna round report ID` opens the result only after the round ends. The
+neutral decoder keeps all words at 1/32 regardless of samples. Rank breaks a
+tie at random. This tests recording and scoring, not prediction. Back up the
+separate `rounds/` directory; these rounds never enter `antenna receiver`.
+[Personal integration](docs/receiver-06.md) requires separate qualification.
 
 ## Phase 0: measurement
 

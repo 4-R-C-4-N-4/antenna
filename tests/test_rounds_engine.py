@@ -8,7 +8,7 @@ from antenna.store import DataDir
 
 def always_complete(bits_value="0"):
     def capture(target_word, hi, lo, q_index, attempt_id):
-        return bits_value * 100, list(range(0, 100 * 1000, 1000)), None
+        return bits_value * 100, list(range(0, 5000000, 50000)), None
     return capture
 
 
@@ -21,8 +21,8 @@ def abort_then_complete(reasons):
         state["i"] += 1
         reason = reasons[i] if i < len(reasons) else None
         if reason:
-            return "0" * 10, list(range(0, 10000, 1000)), reason
-        return "0" * 100, list(range(0, 100000, 1000)), None
+            return "0" * 10, list(range(0, 500000, 50000)), reason
+        return "0" * 100, list(range(0, 5000000, 50000)), None
 
     return capture
 
@@ -154,8 +154,8 @@ def test_retry_after_abort_repeats_same_partition(dd: DataDir):
     def capture(target_word, hi, lo, q_index, attempt_id):
         seen.append((q_index, attempt_id, tuple(hi), tuple(lo)))
         if attempt_id == 0:
-            return "0" * 5, [0, 1000, 2000, 3000, 4000], "early"
-        return "0" * 100, list(range(0, 100000, 1000)), None
+            return "0" * 5, [0, 50000, 100000, 150000, 200000], "early"
+        return "0" * 100, list(range(0, 5000000, 50000)), None
 
     rounds.run(dd, rid, capture)
     first_q0 = [s for s in seen if s[0] == 0]
@@ -229,7 +229,8 @@ def test_recover_repairs_shown_without_terminal_record(dd: DataDir):
     clock = SystemClock()
     public = ChainLog(rdd.public_path(rid), rid, clock)
     public.append("r2_sitting_start", sitting=vr2.current_sitting(public.records) + 1)
-    public.append("r2_question", q_index=0, attempt_id=1, hi=list(range(16)), lo=list(range(16, 32)))
+    first = next(r for r in public.records if r['type'] == 'r2_question')
+    public.append("r2_question", q_index=0, attempt_id=1, hi=first['hi'], lo=first['lo'])
 
     chk = vr2.verify_round(rdd, rid)
     assert chk.needs

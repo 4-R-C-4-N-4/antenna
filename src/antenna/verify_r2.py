@@ -15,7 +15,7 @@ from pathlib import Path
 from antenna import speller
 from antenna.canonical import CanonicalError, ZERO_HASH, parse_line, record_hash, sha256_hex
 from antenna.clock import Clock
-from antenna.protocol import append_checkpoint
+from antenna.r2_checkpoint import append_checkpoint, validate, CheckpointError
 from antenna.store import ChainLog, DataDir, LogState, chain_errors, read_log
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -224,6 +224,18 @@ def check_rid(rid: str) -> None:
         raise ValueError(f"not a round id: {rid!r}")
 
 
+def pin_fraction_of(pin_obj: dict) -> tuple[int, int]:
+    """Derive the decoder's accept fraction from the pin's own q field.
+
+    v1 is the only pin and hard-codes q=[1,2] (one of two), but this is
+    derived from the pin object rather than hard-coded so a verifier never
+    silently trusts an unexamined constant."""
+    q = pin_obj.get("q")
+    if not (isinstance(q, list) and len(q) == 2 and all(_int(x) and x > 0 for x in q) and q[0] <= q[1]):
+        raise SchemaError(f"pin has no usable q fraction: {q!r}")
+    return int(q[0]), int(q[1])
+
+
 def recompute_weights(plan: dict, public_records: list[dict]) -> list[int]:
     """Replay accepted holds against the frozen questions to the uniform prior."""
     weights = [1] * 32
@@ -231,7 +243,7 @@ def recompute_weights(plan: dict, public_records: list[dict]) -> list[int]:
     for r in public_records:
         if r["type"] == "r2_question":
             by_q[(r["q_index"], r["attempt_id"])] = r
-    pin_fraction = (1, 2) if plan["pin_hash"] else (1, 2)
+    pin_fraction = pin_fraction_of(PIN_OBJ)
     holds = sorted((r for r in public_records if r["type"] == "r2_hold"), key=lambda r: r["q_index"])
     for h in holds:
         q = by_q.get((h["q_index"], h["attempt_id"]))
@@ -239,6 +251,35 @@ def recompute_weights(plan: dict, public_records: list[dict]) -> list[int]:
             raise SchemaError(f"hold q={h['q_index']} attempt={h['attempt_id']} has no matching question")
         weights = speller.update(weights, q["hi"], q["lo"], pin_fraction, h["bits"])
     return weights
+
+
+def _offsets_consistent(offsets_us: list[int], n_bits: int) -> bool:
+    """One strictly increasing, non-negative timestamp per captured bit."""
+    if len(offsets_us) != n_bits:
+        return False
+    if any(o < 0 for o in offsets_us):
+        return False
+    return all(offsets_us[i] < offsets_us[i + 1] for i in range(len(offsets_us) - 1))
+
+
+def verify_pin_integrity(rdd: DataDir, pin_hash: str) -> str | None:
+    """Re-check the pin file on disk against receiver-real.md 1/3: content
+    hash, canonical schema and the only allowed v1 values. Returns an error
+    string, or None. Path is derived from the content hash only, never
+    trusted by filename."""
+    pin_path = rdd.root / "pins" / f"{pin_hash}.json"
+    if not pin_path.exists():
+        return f"pin file missing for pin_hash {pin_hash}"
+    data = pin_path.read_bytes()
+    if sha256_hex(data) != pin_hash:
+        return f"pin file for {pin_hash} is altered on disk (hash mismatch)"
+    try:
+        obj = parse_line(data)
+    except CanonicalError:
+        return f"pin file for {pin_hash} is not valid canonical JSON"
+    if obj != PIN_OBJ:
+        return f"pin {pin_hash} is not the v1 neutral pin; unsupported"
+    return None
 
 
 def sitting_open(public_records: list[dict]) -> bool:
@@ -281,6 +322,8 @@ def verify_round(rdd: DataDir, rid: str) -> RoundCheck:
     chk = RoundCheck(rid)
     try:
         _verify(rdd, rid, chk)
+        if not chk.errors and not validate(rdd, rid):
+            chk.needs.append("checkpoint incomplete")
     except (SchemaError, ValueError) as exc:
         chk.errors.append(str(exc))
     return chk
@@ -308,6 +351,20 @@ def _verify(rdd: DataDir, rid: str, chk: RoundCheck) -> None:
     seal = V[0]
     plan = seal["plan"]
 
+    if plan["book_hash"] != book_hash():
+        chk.errors.append("book_hash does not match the current codebook")
+        return
+    if plan["commitment"] != commitment_hash(seal["nonce"], seal["target"]):
+        chk.errors.append("vault seal does not open the plan's commitment")
+        return
+    pin_err = verify_pin_integrity(rdd, plan["pin_hash"])
+    if pin_err is not None:
+        chk.errors.append(pin_err)
+        return
+    if len(V) > 1 and not pub.good_records:
+        chk.errors.append("vault contains records beyond an unpublished seal")
+        return
+
     if not pub.exists:
         # vault-only creation: recoverable (recreate plan from seal), never runnable as-is
         chk.needs.append("public plan missing; recreatable from the vault seal")
@@ -327,13 +384,6 @@ def _verify(rdd: DataDir, rid: str, chk: RoundCheck) -> None:
     if plan_pub != plan:
         chk.errors.append("public plan does not match the vault seal's plan")
         return
-    if plan["book_hash"] != book_hash():
-        chk.errors.append("book_hash does not match the current codebook")
-        return
-    if plan["commitment"] != commitment_hash(seal["nonce"], seal["target"]):
-        chk.errors.append("vault seal does not open the plan's commitment")
-        return
-
     for r in V[1:]:
         check_schema(r, VAULT_SCHEMAS, f"vault seq {r['seq']}")
     for r in P[1:]:
@@ -351,9 +401,22 @@ def _verify(rdd: DataDir, rid: str, chk: RoundCheck) -> None:
     pending_q: tuple[int, int] | None = None
     closing = None
     round_end = None
+    sitting_end_after_closing = False
+    live_weights = [1] * 32
     for r in P[1:]:
         t = r["type"]
         where = f"public seq {r['seq']} ({t})"
+        if closing is not None and t == "r2_sitting_end":
+            if not sitting_is_open or r["sitting"] != sitting:
+                chk.errors.append(f"{where}: terminal sitting_end has no matching open sitting")
+            elif sitting_end_after_closing:
+                chk.errors.append(f"{where}: duplicate sitting_end after closing")
+            elif r["reason"] != closing["reason"]:
+                chk.errors.append(f"{where}: terminal sitting_end reason must match closing's reason")
+            else:
+                sitting_end_after_closing = True
+                sitting_is_open = False
+            continue
         if closing is not None and t not in ("r2_recovered", "r2_round_end"):
             chk.errors.append(f"{where}: record after closing")
             continue
@@ -368,6 +431,11 @@ def _verify(rdd: DataDir, rid: str, chk: RoundCheck) -> None:
         elif t == "r2_sitting_end":
             if not sitting_is_open or r["sitting"] != sitting:
                 chk.errors.append(f"{where}: no matching open sitting")
+            if r["reason"] in ("complete", "exhausted", "stop"):
+                chk.errors.append(
+                    f"{where}: terminal-reason sitting_end must come after closing, not before "
+                    "(closing(reason) then sitting_end(reason), per receiver-real.md §5)"
+                )
             sitting_is_open = False
         elif t == "r2_question":
             if r["q_index"] != q or r["attempt_id"] != attempt:
@@ -375,12 +443,36 @@ def _verify(rdd: DataDir, rid: str, chk: RoundCheck) -> None:
                 continue
             if set(r["hi"]) & set(r["lo"]) or sorted(r["hi"] + r["lo"]) != list(range(32)):
                 chk.errors.append(f"{where}: hi/lo do not partition the codebook")
+                continue
+            if q < 10:
+                perm = plan["permutations"][q]
+                coin = plan["coins"][q]
+                side_a, side_b = speller.split(live_weights, perm)
+                exp_hi, exp_lo = speller.label_hi_lo(side_a, side_b, coin)
+                if r["hi"] != exp_hi or r["lo"] != exp_lo:
+                    chk.errors.append(
+                        f"{where}: hi/lo does not match the deterministic split for q={q} "
+                        "(shown split must come from weights/permutation/coin, never a fresh draw)"
+                    )
+                    continue
+            if attempt > 0:
+                first = questions.get((q, 0))
+                if first is not None and (first["hi"], first["lo"]) != (r["hi"], r["lo"]):
+                    chk.errors.append(f"{where}: retry did not repeat the same partition")
+                    continue
             questions[(q, attempt)] = r
             pending_q = (q, attempt)
         elif t == "r2_hold":
             if pending_q != (r["q_index"], r["attempt_id"]):
                 chk.errors.append(f"{where}: hold without matching pending question")
                 continue
+            if not _offsets_consistent(r["offsets_us"], r["n_bits"]):
+                chk.errors.append(f"{where}: offsets_us not strictly increasing or inconsistent with n_bits")
+                continue
+            qrec = questions[(r["q_index"], r["attempt_id"])]
+            live_weights = speller.update(
+                live_weights, qrec["hi"], qrec["lo"], pin_fraction_of(PIN_OBJ), r["bits"]
+            )
             holds[r["q_index"]] = r
             pending_q = None
             q += 1
@@ -388,6 +480,9 @@ def _verify(rdd: DataDir, rid: str, chk: RoundCheck) -> None:
         elif t == "r2_aborted":
             if pending_q != (r["q_index"], r["attempt_id"]):
                 chk.errors.append(f"{where}: aborted without matching pending question")
+                continue
+            if not _offsets_consistent(r["offsets_us"], r["n_bits"]):
+                chk.errors.append(f"{where}: offsets_us not strictly increasing or inconsistent with n_bits")
                 continue
             aborted.append(r)
             pending_q = None
@@ -401,6 +496,12 @@ def _verify(rdd: DataDir, rid: str, chk: RoundCheck) -> None:
         elif t == "r2_closing":
             closing = r
         elif t == "r2_round_end":
+            if closing is None:
+                chk.errors.append(f"{where}: round_end before closing")
+                continue
+            if sitting_is_open:
+                chk.errors.append(f"{where}: round_end while sitting still open (missing terminal sitting_end)")
+                continue
             round_end = r
         elif t == "r2_recovered":
             pass
@@ -415,14 +516,13 @@ def _verify(rdd: DataDir, rid: str, chk: RoundCheck) -> None:
     except SchemaError as exc:
         chk.errors.append(str(exc))
         return
-    for (qi, ai), post in posteriors.items():
-        want = [str(w) for w in weights] if qi == max(holds, default=-1) and holds.get(qi, {}).get("attempt_id") == ai else None
     # verify each posterior against weights replayed up to and including that hold
     w = [1] * 32
+    pin_fraction = pin_fraction_of(PIN_OBJ)
     for qi in sorted(holds):
         h = holds[qi]
         qrec = questions[(qi, h["attempt_id"])]
-        w = speller.update(w, qrec["hi"], qrec["lo"], (1, 2), h["bits"])
+        w = speller.update(w, qrec["hi"], qrec["lo"], pin_fraction, h["bits"])
         post = posteriors.get((qi, h["attempt_id"]))
         if post is None:
             chk.needs.append(f"missing posterior for q={qi}")
@@ -529,18 +629,30 @@ def repair_torn_round(dd: DataDir, rid: str, clock: Clock) -> RecoveryReport:
 
 def additive_recover_round(rdd: DataDir, rid: str, clock: Clock) -> RecoveryReport:
     rep = RecoveryReport()
+    check_rid(rid)
+    import os
+    for path in (rdd.public_path(rid), _vault_file(rdd, rid), rdd.checkpoints_path):
+        if path.exists():
+            with path.open("rb+") as fh:
+                os.fsync(fh.fileno())
+            rdd.sync_dir_chain(path)
     rep.actions += repair_torn_round(rdd, rid, clock).actions
+    try:
+        validate(rdd, rid, repair=True)
+    except CheckpointError as exc:
+        raise RecoveryRefused(str(exc)) from exc
     chk = verify_round(rdd, rid)
     if chk.errors:
         raise RecoveryRefused("; ".join(chk.errors[:3]))
 
     pub = read_log(rdd.public_path(rid))
     vault = read_log(_vault_file(rdd, rid))
-    if not pub.exists and vault.exists:
+    if not pub.good_records and vault.good_records:
         seal = vault.good_records[0]
         public = ChainLog(rdd.public_path(rid), rid, clock, version=1)
         plan = seal["plan"]
         public.append("r2_plan", **plan)
+        rdd.sync_dir_chain(rdd.public_path(rid))
         rep.actions.append("recreated public plan from the vault seal")
         append_checkpoint(rdd, rid, clock)
         rep.actions.append("appended checkpoint")
@@ -621,54 +733,38 @@ def additive_recover_round(rdd: DataDir, rid: str, clock: Clock) -> RecoveryRepo
         rep.actions.append(f"recorded crash abort for q={qi} attempt={ai}")
 
     exhausted = attempt >= 3 and q < 10
-    if sitting_is_open and closing is None:
+    if closing is not None or q == 10 or exhausted:
+        reason = closing["reason"] if closing else ("complete" if q == 10 else "exhausted")
+        finalize(rdd, rid, clock, reason)
+        rep.actions.append("completed finalization and checkpoint")
+        return rep
+    if sitting_is_open:
         public.append("r2_sitting_end", sitting=sitting, reason="crash")
-        sitting_is_open = False
-        changed = True
         rep.actions.append(f"closed sitting {sitting} (crash)")
-
-    if closing is None and (q == 10 or exhausted):
-        if sitting_is_open:
-            public.append("r2_sitting_end", sitting=sitting, reason="crash")
-            sitting_is_open = False
-        reason = "complete" if q == 10 else "exhausted"
-        public.append("r2_closing", reason=reason)
-        rep.actions.append(f"appended closing({reason})")
-        weights = recompute_weights(plan, public.records)
-        rank, ratio = compute_rank(weights, plan["tie_order"], seal["target"])
-        completed = len(holds)
-        n_aborted = sum(1 for r in public.records if r["type"] == "r2_aborted")
-        vaultlog.append(
-            "r2_rank",
-            rank=rank,
-            share_ratio={"num": ratio[0], "den": ratio[1]},
-            completed_count=completed,
-            aborted_count=n_aborted,
-        )
-        public.append("r2_round_end", reason=reason, completed_count=completed, aborted_count=n_aborted)
-        rep.actions.append("appended vault rank and round_end")
-        changed = True
-    elif closing is not None and not any(r["type"] == "r2_round_end" for r in public.records):
-        weights = recompute_weights(plan, public.records)
-        rank, ratio = compute_rank(weights, plan["tie_order"], seal["target"])
-        completed = len(holds)
-        n_aborted = sum(1 for r in public.records if r["type"] == "r2_aborted")
-        if not any(r["type"] == "r2_rank" for r in vaultlog.records):
-            vaultlog.append(
-                "r2_rank",
-                rank=rank,
-                share_ratio={"num": ratio[0], "den": ratio[1]},
-                completed_count=completed,
-                aborted_count=n_aborted,
-            )
-        public.append("r2_round_end", reason=closing["reason"], completed_count=completed, aborted_count=n_aborted)
-        rep.actions.append("appended missing vault rank/round_end for an already-closed round")
-        changed = True
-
-    if changed:
+    if not validate(rdd, rid):
         append_checkpoint(rdd, rid, clock)
         rep.actions.append("appended checkpoint")
     return rep
+
+
+def finalize(rdd, rid, clock, reason):
+    public = ChainLog(rdd.public_path(rid), rid, clock)
+    vault = ChainLog(_vault_file(rdd, rid), rid, clock)
+    if not any(r["type"] == "r2_closing" for r in public.records):
+        public.append("r2_closing", reason=reason)
+    if sitting_open(public.records):
+        public.append("r2_sitting_end", sitting=current_sitting(public.records), reason=reason)
+    counts = dict(completed_count=sum(r["type"] == "r2_hold" for r in public.records),
+                  aborted_count=sum(r["type"] == "r2_aborted" for r in public.records))
+    if len(vault.records) == 1:
+        seal = vault.records[0]
+        plan = seal["plan"]
+        rank, ratio = compute_rank(recompute_weights(plan, public.records), plan["tie_order"], seal["target"])
+        vault.append("r2_rank", rank=rank, share_ratio=dict(num=ratio[0], den=ratio[1]), **counts)
+    if public.records[-1]["type"] != "r2_round_end":
+        public.append("r2_round_end", reason=reason, **counts)
+    if not validate(rdd, rid):
+        append_checkpoint(rdd, rid, clock)
 
 
 __all__ = [
@@ -684,6 +780,8 @@ __all__ = [
     "additive_recover_round",
     "repair_torn_round",
     "recompute_weights",
+    "pin_fraction_of",
+    "verify_pin_integrity",
     "compute_rank",
     "sitting_open",
     "current_sitting",

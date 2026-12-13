@@ -38,30 +38,40 @@ class Reader:
               'Esc pauses and uses this attempt. No word prediction.\r\n')
         if self.down:
             write('RELEASE Space first, then press again.\r\n')
+        buffered_tail = False
+        interrupt = None
         draining = True
         stale_tail = False
         try:
             while not machine.outcome:
                 due = machine.next_wakeup_ns()
                 timeout = None if due is None else max(0, (due-self.clock.monotonic_ns())/1e9)
-                chunk = self.read(0 if draining else timeout)
+                chunk = self.read(0 if draining or buffered_tail else timeout)
+                buffered_tail = False
                 if draining and not chunk:
                     draining = False
                     stale_tail = bool(self.pending)
                     write('Ready.\r\n')
                     continue
-                events, self.pending = parse_events(self.pending + chunk)
+                buffered = bytearray(self.pending)
+                while chunk:
+                    buffered.extend(chunk)
+                    chunk = self.read(0)
+                events, self.pending = parse_events(bytes(buffered))
                 for event in events:
                     stale = draining or stale_tail
                     stale_tail = False
                     if event == ('focus', False):
+                        interrupt = 'focus_lost'
                         machine.focus_out()
                     elif event == ('ctrl_c',):
+                        interrupt = interrupt or 'pause'
                         machine.close()
                     elif event[0] == 'key':
                         _, code, mods, kind = event
                         ctrl = (mods-1) & 4
                         if kind == 1 and (code == 27 or (ctrl and code in (99, 100))):
+                            interrupt = interrupt or 'pause'
                             machine.close()
                         elif code == 32 and kind == 3:
                             self.down = False
@@ -72,6 +82,17 @@ class Reader:
                                 machine.press('keyboard')
                             else:
                                 write('Release Space and press again.\r\n')
+                if self.pending and not draining and not machine.outcome:
+                    # A fragmented release may precede the next sample. Never
+                    # credit time spent waiting for the rest of its sequence.
+                    more = self.read(0.04)
+                    if not more:
+                        machine.close()
+                    else:
+                        self.pending += more
+                        buffered_tail = True
+                        # Parse immediately, without another blocking read.
+                        continue
                 before = len(machine.bits)
                 machine.tick()
                 if len(machine.bits) != before and len(machine.bits) % 10 == 0:
@@ -85,7 +106,7 @@ class Reader:
             # A new press cannot start another measurement while Space remains down.
         reasons = {'release': 'early', 'timing': 'late', 'window_closed': 'pause'}
         reason = reasons.get(out.reason, out.reason) if out.reason else None
-        return ''.join(map(str, out.bits)), out.offsets_us, reason
+        return ''.join(map(str, out.bits)), out.offsets_us, interrupt or reason
 
 
 def sit(run, dd, rid, clock):

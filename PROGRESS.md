@@ -2,7 +2,11 @@
 
 ## Status
 
-0.6 integration (`receiver-06`, base `6d2f268`): [contract](docs/receiver-06.md). Parallel branches cover neutral blind rounds, offline patterns and simulated local spelling. Parent owns terminal capture, CLI dispatch and installed verification. No model promotion.
+0.6 integration (`receiver-06`, base `6d2f268`): [contract](docs/receiver-06.md). Neutral blind rounds, offline patterns and simulated local spelling are integrated. [Review 20](docs/reviews/codex-code-review-20.md) cleared the last two findings: validate and sync orphan recovery before checkpointing, and reject misleading success text in verification errors. Verification failures retain exit 3. No model promotion.
+
+Local acceptance: 632 tests passed with Chromium. An installed wheel completed ten automated terminal holds with OS entropy in disposable storage, identical repeat reports and unchanged receiver output. This was an instrument test, not a human trial. Local Ollama spelling returned HELLO for planted and reversed simulated signals; the neutral control followed language alone. Neither created a data root. Repeat offline refresh verified both candidate catalogs and unchanged acquisition hashes.
+
+R1.5: matched halves comparison on the same frozen inputs and future days; 39 focused tests passed. In `tests/test_patterns_bench.py` the disjoint balanced synthetic rows (100 train, 100 held out, seeds 1/2) gave tally 0.693147, thirds 0.200170, lag/runs 0.877797 and combined 0.238454 nats. The null (seeds 10/11) gave 0.697921, 0.708586, 0.726971 and 0.747457 respectively. The combined score can be worse than chance; correlated features are not independent evidence. No personal inference from these numbers.
 
 ## 0.5 baseline
 

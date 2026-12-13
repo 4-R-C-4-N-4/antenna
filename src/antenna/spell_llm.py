@@ -80,7 +80,7 @@ def _request_json(
 
     try:
         return json.loads(raw.decode("utf-8"))
-    except json.JSONDecodeError as exc:
+    except (ValueError, UnicodeError) as exc:
         raise SpellLLMError(f"malformed JSON from {host}:{port}{path}: {exc}") from exc
 
 
@@ -94,7 +94,7 @@ def check_pin(host: str = HOST, port: int = PORT, timeout: float = 5.0) -> PinCh
     data = _request_json("GET", "/api/tags", host=host, port=port, timeout=timeout)
 
     models = data.get("models") if isinstance(data, dict) else None
-    if not isinstance(models, list):
+    if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
         raise SpellLLMError(f"malformed /api/tags response from {host}:{port}: no models list")
 
     match = next((m for m in models if m.get("name") == MODEL_TAG), None)

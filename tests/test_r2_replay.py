@@ -17,7 +17,7 @@ from antenna.store import ChainLog, DataDir
 
 def always_complete(bits_value="0"):
     def capture(target_word, hi, lo, q_index, attempt_id):
-        return bits_value * 100, list(range(0, 100 * 1000, 1000)), None
+        return bits_value * 100, list(range(0, 5000000, 50000)), None
     return capture
 
 
@@ -78,7 +78,7 @@ def test_strict_replay_enumerates_all_32_targets_byte_for_byte(dd: DataDir, monk
         def capture(target_word, hi, lo, q_index, attempt_id, _idx=idx):
             b = bits[_idx["i"]]
             _idx["i"] += 1
-            return b, list(range(0, 100000, 1000)), None
+            return b, list(range(0, 5000000, 50000)), None
 
         rounds.run(dd, rid, capture)
         chk = vr2.verify_round(rounds._rounds_dd(dd), rid)
@@ -197,13 +197,16 @@ def test_reusing_byte_identical_pin_is_a_no_op(dd: DataDir):
 
 
 def test_vault_only_creation_recreates_public_plan(dd: DataDir):
-    """A valid vault-only creation (seal written, checkpointed or not, but no
+    """A valid vault-only creation (seal written, not checkpointed, but no
     public plan) must recreate the exact public plan from the seal."""
     rid = rounds.new(dd)
     rdd = rounds._rounds_dd(dd)
     public_path = rdd.public_path(rid)
     original = public_path.read_bytes()
     public_path.unlink()
+    with pytest.raises(rounds.RoundError):
+        rounds.recover(dd, rid)
+    rdd.checkpoints_path.unlink()  # now simulate creation before its first checkpoint
 
     chk = vr2.verify_round(rdd, rid)
     assert chk.needs
@@ -276,7 +279,7 @@ def test_finalization_order_closing_then_sitting_end_then_rank_then_round_end(dd
     public = ChainLog(rdd.public_path(rid), rid, SystemClock())
     vault = ChainLog(rounds._vault_file(rdd, rid), rid, SystemClock())
     types = [r["type"] for r in public.records]
-    assert types.index("r2_closing") < types.index("r2_round_end")
+    assert types[-3:] == ["r2_closing", "r2_sitting_end", "r2_round_end"]
     rank_seq = next(r["seq"] for r in vault.records if r["type"] == "r2_rank")
     round_end_seq = next(r["seq"] for r in public.records if r["type"] == "r2_round_end")
     # rank is vault-only; just assert it exists before round finishes reporting
@@ -306,8 +309,13 @@ def test_a_terminal_record_missing_only_its_checkpoint_gets_only_that(dd: DataDi
     rdd = rounds._rounds_dd(dd)
     public_before = rdd.public_path(rid).read_bytes()
     vault_before = rounds._vault_file(rdd, rid).read_bytes()
-    out = rounds.recover(dd, rid)
-    assert "already clean" in out
+    original = rdd.checkpoints_path.read_bytes().splitlines(keepends=True)
+    rdd.checkpoints_path.write_bytes(b''.join(original[:-1]))
+    with pytest.raises(rounds.RoundError):
+        rounds.report(dd, rid)
+    rounds.recover(dd, rid)
+    assert len(rdd.checkpoints_path.read_bytes().splitlines()) == len(original)
+    assert "already clean" in rounds.recover(dd, rid)
     assert rdd.public_path(rid).read_bytes() == public_before
     assert rounds._vault_file(rdd, rid).read_bytes() == vault_before
 
@@ -323,8 +331,8 @@ def abort_sequence(reasons):
         state["i"] += 1
         reason = reasons[i] if i < len(reasons) else None
         if reason:
-            return "0" * 10, list(range(0, 10000, 1000)), reason
-        return "0" * 100, list(range(0, 100000, 1000)), None
+            return "0" * 10, list(range(0, 500000, 50000)), reason
+        return "0" * 100, list(range(0, 5000000, 50000)), None
 
     return capture
 
@@ -335,7 +343,7 @@ def test_third_abort_at_same_question_takes_precedence_over_pause(dd: DataDir):
     looks pause-like; only early/late/pause/focus_lost are abort reasons and
     the engine must count all of them toward the retry limit."""
     rid = rounds.new(dd)
-    rounds.run(dd, rid, abort_sequence(["early", "late", "early"]))
+    rounds.run(dd, rid, abort_sequence(["early", "late", "focus_lost"]))
     chk = vr2.verify_round(rounds._rounds_dd(dd), rid)
     assert chk.ok and chk.terminal
     rep = rounds.report(dd, rid)

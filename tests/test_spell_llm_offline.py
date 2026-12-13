@@ -49,6 +49,14 @@ class _RecordingConn:
         pass
 
 
+@pytest.mark.parametrize('body', [b'{"models":[null]}', b'\xff'])
+def test_bad_pin_response(body, monkeypatch):
+    monkeypatch.setattr(spell_llm.http.client, 'HTTPConnection', _RecordingConn)
+    monkeypatch.setattr(_RecordingConn, 'body', body)
+    with pytest.raises(spell_llm.SpellLLMError):
+        spell_llm.check_pin()
+
+
 class _RedirectingConn:
     status = 302
 

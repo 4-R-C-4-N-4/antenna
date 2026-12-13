@@ -10,7 +10,7 @@ from pathlib import Path
 
 from antenna.canonical import canonical, parse_line, CanonicalError, sha256_hex
 from antenna.clock import Clock, SystemClock
-from antenna.protocol import append_checkpoint
+from antenna.r2_checkpoint import append_checkpoint, validate
 from antenna.store import ChainLog, DataDir
 from antenna import verify_r2 as vr2
 
@@ -47,6 +47,7 @@ def pin(dd: DataDir) -> str:
     path = _pin_path(rdd, h)
     if not path.exists():
         rdd.write_atomic(path, data, exclusive=True)
+    rdd.sync_dir_chain(path)
     existing = path.read_bytes()
     if existing != data:
         raise RoundError(f"pin {h} on disk does not match the canonical v1 pin", 1)
@@ -90,6 +91,8 @@ def new(dd: DataDir, pin_hash: str | None = None) -> str:
         _load_pin(dd, pin_hash)
     clock = SystemClock()
     rid = _allocate_rid(rdd)
+    validate(rdd, rid, repair=True)
+    rdd.sync_dir_chain(_pin_path(rdd, pin_hash))
 
     nonce = secrets.token_hex(32)
     target = secrets.randbelow(32)
@@ -114,17 +117,24 @@ def new(dd: DataDir, pin_hash: str | None = None) -> str:
     }
     vault = ChainLog(_vault_file(rdd, rid), rid, clock)
     vault.append("r2_seal", nonce=nonce, target=target, plan=plan)
+    rdd.sync_dir_chain(_vault_file(rdd, rid))
     public = ChainLog(rdd.public_path(rid), rid, clock)
     public.append("r2_plan", **plan)
+    rdd.sync_dir_chain(rdd.public_path(rid))
     append_checkpoint(rdd, rid, clock)
     return rid
 
 
-def listing(dd: DataDir) -> str:
+def round_ids(dd: DataDir) -> list[str]:
     rdd = _rounds_dd(dd)
     if not rdd.root.exists():
-        return "no rounds"
-    ids = sorted(set(rdd.session_ids()) | set(_jsonl_stems_vault(rdd)) | set(rdd.checkpoint_targets()))
+        return []
+    return sorted(set(rdd.session_ids()) | set(_jsonl_stems_vault(rdd)) | set(rdd.checkpoint_targets()))
+
+
+def listing(dd: DataDir) -> str:
+    rdd = _rounds_dd(dd)
+    ids = round_ids(dd)
     if not ids:
         return "no rounds"
     lines = []
@@ -142,6 +152,10 @@ def listing(dd: DataDir) -> str:
         else:
             status = "in progress"
             nxt = f"antenna round run {rid}"
+        if not chk.errors:
+            from antenna.store import read_log
+            done = sum(r["type"] == "r2_hold" for r in read_log(rdd.public_path(rid)).good_records)
+            status += f"  {done}/10"
         lines.append(f"{rid}  {status}  next: {nxt}")
     return "\n".join(lines)
 
@@ -178,28 +192,7 @@ def recover(dd: DataDir, rid: str) -> str:
 
 
 def _close(rdd: DataDir, rid: str, clock: Clock, reason: str) -> None:
-    public = ChainLog(rdd.public_path(rid), rid, clock)
-    vault = ChainLog(_vault_file(rdd, rid), rid, clock)
-    P = public.records
-    if any(r["type"] == "r2_closing" for r in P):
-        return
-    if vr2.sitting_open(P):
-        public.append("r2_sitting_end", sitting=vr2.current_sitting(P), reason=reason)
-    public.append("r2_closing", reason=reason)
-    plan = vault.records[0]["plan"]
-    weights = vr2.recompute_weights(plan, public.records)
-    rank, ratio = vr2.compute_rank(weights, plan["tie_order"], vault.records[0]["target"])
-    completed = sum(1 for r in public.records if r["type"] == "r2_hold")
-    aborted = sum(1 for r in public.records if r["type"] == "r2_aborted")
-    vault.append(
-        "r2_rank",
-        rank=rank,
-        share_ratio={"num": ratio[0], "den": ratio[1]},
-        completed_count=completed,
-        aborted_count=aborted,
-    )
-    public.append("r2_round_end", reason=reason, completed_count=completed, aborted_count=aborted)
-    append_checkpoint(rdd, rid, clock)
+    vr2.finalize(rdd, rid, clock, reason)
 
 
 def stop(dd: DataDir, rid: str) -> str:
@@ -233,7 +226,7 @@ def report(dd: DataDir, rid: str) -> str:
     P, V = public.records, vault.records
     seal = V[0]
     plan = seal["plan"]
-    neutral = plan["pin_hash"] == pin(dd)
+    _load_pin(dd, plan["pin_hash"])
     closing = next(r for r in P if r["type"] == "r2_closing")
     round_end = next(r for r in P if r["type"] == "r2_round_end")
     rank_rec = next(r for r in V if r["type"] == "r2_rank")
@@ -247,14 +240,15 @@ def report(dd: DataDir, rid: str) -> str:
         label_rank[idx] = 1 + sum(1 for j in range(32) if weights[j] > weights[idx])
 
     lines = [
+        "No preference · neutral decoder",
+        "All words tied. Rank is a random tie break, not a prediction.",
         f"round {rid}",
         f"status: {closing['reason']}  completed={round_end['completed_count']} aborted={round_end['aborted_count']}",
     ]
-    if neutral:
-        lines.append("No preference · neutral decoder")
+    sides = {"HI": [], "LO": []}
     lines.append(f"assigned word: {vr2.CODEBOOK[target]}")
     lines.append("words (label rank, exact mass):")
-    for i in sorted(range(32), key=lambda i: vr2.CODEBOOK[i]):
+    for i in order:
         lines.append(f"  {vr2.CODEBOOK[i]}: rank {label_rank[i]}, mass {weights[i]}/{total}")
     lines.append(f"target rank before/after each accepted question for {vr2.CODEBOOK[target]}:")
     w = [1] * 32
@@ -264,9 +258,10 @@ def report(dd: DataDir, rid: str) -> str:
             continue
         before_rank = _rank_of(w, plan["tie_order"], target)
         q = questions[(r["q_index"], r["attempt_id"])]
+        sides["HI" if target in q["hi"] else "LO"].append(r["bits"])
         w = _apply(w, q, r)
         after_rank = _rank_of(w, plan["tie_order"], target)
-        lines.append(f"  q{r['q_index']}: {before_rank} -> {after_rank}")
+        lines.append(f"  q{r['q_index']+1}: {before_rank} -> {after_rank}")
     lines.append(f"final rank: {rank_rec['rank']}")
     num, den = int(rank_rec["share_ratio"]["num"]), int(rank_rec["share_ratio"]["den"])
     lines.append(f"share ratio: {num}/{den}")
@@ -276,6 +271,14 @@ def report(dd: DataDir, rid: str) -> str:
         lines.append(f"log2(ratio): {math.log2(num / den):.6f}")
     else:
         lines.append("log2(ratio): -inf")
+    lines.append("condition=target, channel=explicit, feedback=question · accepted holds only")
+    for side, rows in sides.items():
+        bits = "".join(rows)
+        matches = bits.count("1" if side == "HI" else "0")
+        score = f"{matches}/{len(bits)}" if bits else "unavailable"
+        lines.append(f"{side}: {len(rows)} holds; matched bits: {score}")
+    lines.append("Descriptive only. The 16.5 rank reference assumes uniform independent assignment "
+                 "and target-independent decoding, acquisition, stopping and inclusion.")
     return "\n".join(lines)
 
 
@@ -346,6 +349,7 @@ def run(dd: DataDir, rid: str, capture):
         else:
             hi, lo = existing["hi"], existing["lo"]
 
+        append_checkpoint(rdd, rid, clock)
         target_word = vr2.CODEBOOK[target]
         hi_words = sorted(vr2.CODEBOOK[i] for i in hi)
         lo_words = sorted(vr2.CODEBOOK[i] for i in lo)
@@ -381,7 +385,7 @@ def run(dd: DataDir, rid: str, capture):
             offsets_us=offsets_us,
             reason=reason,
         )
-        if reason in ("pause", "focus_lost"):
+        if attempt < 2 and reason in ("pause", "focus_lost"):
             public.append("r2_sitting_end", sitting=sitting, reason="pause")
             append_checkpoint(rdd, rid, clock)
             return rid

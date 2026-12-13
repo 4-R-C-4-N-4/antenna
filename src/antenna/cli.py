@@ -188,6 +188,11 @@ def _round_command(args, dd, clock):
     from antenna import rounds
     print(f"data: {dd.root.resolve()}", flush=True)
     try:
+        if getattr(args, "rid", None) is not None:
+            from antenna.verify_r2 import RID_RE
+            if not RID_RE.fullmatch(args.rid) or args.rid not in rounds.round_ids(dd):
+                ui_term.err("Unknown round. Use antenna round list.")
+                return EXIT_USAGE
         if args.cmd == "pin":
             print(rounds.pin(dd))
         elif args.action == "new":
@@ -201,12 +206,21 @@ def _round_command(args, dd, clock):
                 return EXIT_USAGE
             from antenna.round_term import sit, Unsupported
             try:
-                print(sit(rounds.run, dd, args.rid, clock))
+                sit(rounds.run, dd, args.rid, clock)
+                status = rounds.verify(dd, args.rid)
+                print(status)
+                if status not in (f"{args.rid}: OK (terminal)", f"{args.rid}: OK (in progress)"):
+                    return EXIT_VERIFY
+                action = "report" if "(terminal)" in status else "run"
+                print(f"Next: antenna round {action} {args.rid}")
             except Unsupported as exc:
                 ui_term.err(f"round: {exc}. Use a POSIX terminal with kitty keyboard reporting.")
                 return EXIT_USAGE
         else:
-            print(getattr(rounds, args.action)(dd, args.rid))
+            result = getattr(rounds, args.action)(dd, args.rid)
+            print(result)
+            if args.action == "verify" and result not in (f"{args.rid}: OK (terminal)", f"{args.rid}: OK (in progress)"):
+                return EXIT_VERIFY
         return 0
     except rounds.RoundError as exc:
         ui_term.err(f"round: {exc}")
