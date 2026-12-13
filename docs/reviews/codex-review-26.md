@@ -1,0 +1,6 @@
+**BLOCKED**
+
+- **Round capture can accept a press queued before the question appears.** The reader draws the cue before reading input and treats a buffered Space press as fresh. An in-memory check confirmed it can start sampling. Carry the existing terminal cue guard into rounds and test queued input across question boundaries. [Round reader](/home/ivy/Work/antenna/src/antenna/round_term.py:30) · [Existing cue guard](/home/ivy/Work/antenna/src/antenna/runner.py:179)
+- **Spell’s loopback boundary is unenforced.** Both Ollama requests use default `urlopen`, which honors proxy settings and follows redirects. Verify that the installed command bypasses proxies and rejects redirects for both model verification and inference. [Integration contract](/home/ivy/Work/antenna/docs/receiver-06.md:7) · [Ollama client](/home/ivy/Work/antenna-wt/06-spell/src/antenna/spell_llm.py:42)
+
+R1.5’s separate model and catalog paths are compatible with the existing R1 loader. No code edits or private log access.

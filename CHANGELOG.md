@@ -6,6 +6,12 @@ Bump it with every change you install, add an entry here, and reinstall:
 `antenna --version`. Plans record the version that created them
 (`app_version`); resuming does not depend on it.
 
+## 0.6.0 - 2026-12-12
+
+- Record neutral word rounds from a compatible POSIX terminal, verify and recover them separately, and inspect a terminal report.
+- Compare frozen personal candidates with temporal thirds, neighboring bits and runs. Development only; no automatic promotion.
+- Try `antenna spell` with simulated evidence and a local Ollama language prior, independent of measurements.
+
 ## 0.5.0 - 2026-12-12
 
 - Home: local 32-word receiver simulation with three signal presets and replay.

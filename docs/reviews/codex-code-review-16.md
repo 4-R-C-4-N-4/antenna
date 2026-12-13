@@ -1,0 +1,7 @@
+**SHIP after fixes**
+
+- **Spell partitioning loses integer precision.** With 97 ones in the first question, the next split puts 7 symbols in HI where exact arithmetic puts 8. Use `2 * acc < total` and reconcile the implemented six 100-bit splits with the documented single 40-bit update. [Code](/home/ivy/Work/antenna/src/antenna/spell.py:53) · [Spec](/home/ivy/Work/antenna/docs/receiver-spell.md:65)
+- **Spell verifies a digest once, then generates by mutable tag.** A tag change during a run can switch the model receiving the prefix. Bind generation to the verified model on a local-only daemon. Route malformed pin responses through exit 3. [Pin check](/home/ivy/Work/antenna/src/antenna/spell.py:198) · [Ollama client](/home/ivy/Work/antenna/src/antenna/spell_llm.py:94)
+- **Patterns lacks the required matched halves baseline.** Score frozen halves on the same future rows and days. The balanced benchmark also repeats identical training and test rows because it shuffles a discarded list. Use independently seeded balanced rows with a planted signature. [Report](/home/ivy/Work/antenna/src/antenna/learning.py:164) · [Benchmark](/home/ivy/Work/antenna/tests/test_patterns_bench.py:42)
+
+44 focused tests passed. Live Ollama and installed round runs remain unverified. No edits or user logs accessed.
